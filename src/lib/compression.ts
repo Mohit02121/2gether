@@ -11,7 +11,10 @@ function bytesToBase64Url(bytes: Uint8Array): string {
 }
 
 function base64UrlToBytes(b64url: string): Uint8Array {
-  const padded = b64url.replace(/-/g, '+').replace(/_/g, '/').padEnd(Math.ceil(b64url.length / 4) * 4, '=');
+  const padded = b64url
+    .replace(/-/g, '+')
+    .replace(/_/g, '/')
+    .padEnd(Math.ceil(b64url.length / 4) * 4, '=');
   const binary = atob(padded);
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i++) {
@@ -20,36 +23,46 @@ function base64UrlToBytes(b64url: string): Uint8Array {
   return bytes;
 }
 
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = window.setTimeout(() => reject(new Error('Stream timeout')), ms);
+    promise.then(
+      (val) => {
+        clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
+
 async function compressDeflateRaw(input: Uint8Array): Promise<Uint8Array> {
-  const cs = new CompressionStream('deflate-raw');
-  const writer = cs.writable.getWriter();
   const copy = new Uint8Array(input.byteLength);
   copy.set(input);
-  await writer.write(copy);
-  await writer.close();
-  const buffer = await new Response(cs.readable).arrayBuffer();
+  const compressedStream = new Blob([copy]).stream().pipeThrough(new CompressionStream('deflate-raw'));
+  const buffer = await withTimeout(new Response(compressedStream).arrayBuffer(), 1200);
   return new Uint8Array(buffer);
 }
 
 async function decompressDeflateRaw(input: Uint8Array): Promise<Uint8Array> {
-  const ds = new DecompressionStream('deflate-raw');
-  const writer = ds.writable.getWriter();
   const copy = new Uint8Array(input.byteLength);
   copy.set(input);
-  await writer.write(copy);
-  await writer.close();
-  const buffer = await new Response(ds.readable).arrayBuffer();
+  const decompressedStream = new Blob([copy]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
+  const buffer = await withTimeout(new Response(decompressedStream).arrayBuffer(), 1500);
   return new Uint8Array(buffer);
 }
 
 export async function encodeSignalToken(payload: SignalEnvelope): Promise<string> {
   const jsonBytes = new TextEncoder().encode(JSON.stringify(payload));
-  if (typeof CompressionStream !== 'undefined') {
+  if (typeof CompressionStream === 'function') {
     try {
       const compressed = await compressDeflateRaw(jsonBytes);
       return `TP1:${bytesToBase64Url(compressed)}`;
     } catch {
-      // Fallback to uncompressed token
+      // Fallback to uncompressed token so generation never hangs
     }
   }
   return `TP0:${bytesToBase64Url(jsonBytes)}`;
@@ -66,7 +79,7 @@ export async function decodeSignalToken(rawInput: string): Promise<SignalEnvelop
 
   let jsonText = '';
   if (token.startsWith('TP1:')) {
-    if (typeof DecompressionStream === 'undefined') {
+    if (typeof DecompressionStream !== 'function') {
       throw new Error('This browser does not support compressed TP1 invite tokens.');
     }
     const bytes = base64UrlToBytes(token.slice(4));

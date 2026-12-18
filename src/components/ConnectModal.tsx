@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Check, Copy, LogOut, Plus, Share2, X } from 'lucide-react';
 import { LocalTabRoom, PeerRole, PendingInviteSlot } from '../types/teleparty';
 
@@ -52,9 +52,11 @@ export const ConnectModal: React.FC<ConnectModalProps> = ({
 
   const [returnInputs, setReturnInputs] = useState<Record<string, string>>({});
   const [joinTokenInput, setJoinTokenInput] = useState<string>(initialInviteToken || '');
+  const processedInviteRef = useRef<string | undefined>(undefined);
 
   useEffect(() => {
-    if (initialInviteToken) {
+    if (initialInviteToken && processedInviteRef.current !== initialInviteToken) {
+      processedInviteRef.current = initialInviteToken;
       setModeTab('join');
       setJoinTokenInput(initialInviteToken);
       if (!roomActive && !guestReturnToken) {

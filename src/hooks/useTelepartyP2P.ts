@@ -43,17 +43,20 @@ function pickColor(seed: string): string {
   return PEER_COLORS[hash % PEER_COLORS.length];
 }
 
-function waitForIceGathering(pc: RTCPeerConnection, timeoutMs = 2400): Promise<void> {
+function waitForIceGathering(pc: RTCPeerConnection, timeoutMs = 1800): Promise<void> {
   if (pc.iceGatheringState === 'complete') {
     return Promise.resolve();
   }
   return new Promise((resolve) => {
     let settled = false;
+    let softTimer: number | null = null;
     const finish = () => {
       if (settled) return;
       settled = true;
       pc.removeEventListener('icegatheringstatechange', onStateChange);
-      clearTimeout(timer);
+      pc.removeEventListener('icecandidate', onCandidate);
+      clearTimeout(hardTimer);
+      if (softTimer !== null) clearTimeout(softTimer);
       resolve();
     };
     const onStateChange = () => {
@@ -61,8 +64,17 @@ function waitForIceGathering(pc: RTCPeerConnection, timeoutMs = 2400): Promise<v
         finish();
       }
     };
-    const timer = window.setTimeout(finish, timeoutMs);
+    const onCandidate = (ev: RTCPeerConnectionIceEvent) => {
+      if (ev.candidate === null) {
+        finish();
+      } else if (softTimer === null) {
+        // Once first candidate arrives, resolve within 700ms even if a STUN server is slow
+        softTimer = window.setTimeout(finish, 700);
+      }
+    };
+    const hardTimer = window.setTimeout(finish, timeoutMs);
     pc.addEventListener('icegatheringstatechange', onStateChange);
+    pc.addEventListener('icecandidate', onCandidate);
   });
 }
 
