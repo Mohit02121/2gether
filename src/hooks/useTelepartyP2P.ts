@@ -17,13 +17,61 @@ import {
   SyncLogEntry,
 } from '../types/teleparty';
 
-const ICE_SERVERS: RTCConfiguration = {
-  iceServers: [
-    { urls: 'stun:stun.l.google.com:19302' },
-    { urls: 'stun:stun1.l.google.com:19302' },
-    { urls: 'stun:stun2.l.google.com:19302' },
-  ],
-};
+export interface TurnConfig {
+  url: string;
+  username: string;
+  credential: string;
+}
+
+const DEFAULT_STUN_SERVERS: RTCIceServer[] = [
+  { urls: 'stun:stun.l.google.com:19302' },
+  { urls: 'stun:stun1.l.google.com:19302' },
+  { urls: 'stun:stun.cloudflare.com:3478' },
+  { urls: 'stun:stun.relay.metered.ca:80' },
+];
+
+export function loadTurnConfig(): TurnConfig {
+  try {
+    const raw = localStorage.getItem('tp_plus_turn');
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<TurnConfig>;
+      return {
+        url: parsed.url || '',
+        username: parsed.username || '',
+        credential: parsed.credential || '',
+      };
+    }
+  } catch {
+    // ignore
+  }
+  return { url: '', username: '', credential: '' };
+}
+
+function buildIceConfiguration(turn?: TurnConfig): RTCConfiguration {
+  const servers: RTCIceServer[] = [...DEFAULT_STUN_SERVERS];
+  const activeTurn = turn || loadTurnConfig();
+  if (activeTurn.url.trim()) {
+    servers.push({
+      urls: activeTurn.url.trim(),
+      username: activeTurn.username.trim() || undefined,
+      credential: activeTurn.credential.trim() || undefined,
+    });
+  }
+  return { iceServers: servers };
+}
+
+function summarizeSdpCandidates(sdp: string): string {
+  const lines = sdp.split('\n').filter((l) => l.startsWith('a=candidate:'));
+  let host = 0;
+  let srflx = 0;
+  let relay = 0;
+  for (const line of lines) {
+    if (line.includes(' typ host')) host++;
+    else if (line.includes(' typ srflx')) srflx++;
+    else if (line.includes(' typ relay')) relay++;
+  }
+  return `host:${host} · stun:${srflx} · relay:${relay}`;
+}
 
 const PEER_COLORS = ['#E5A93B', '#60A5FA', '#34D399', '#F472B6', '#A78BFA', '#FB923C'];
 const LOCAL_SIGNAL_CHANNEL = 'teleparty-plus-local-signal';
@@ -136,6 +184,17 @@ export function useTelepartyP2P(videoRef: React.RefObject<HTMLVideoElement | nul
   const [facingMode, setFacingMode] = useState<'user' | 'environment'>('user');
   const [remoteCallParticipants, setRemoteCallParticipants] = useState<CallParticipant[]>([]);
   const [callError, setCallError] = useState<string | null>(null);
+  const [iceDiagnostic, setIceDiagnostic] = useState<string>('');
+  const [turnConfig, setTurnConfig] = useState<TurnConfig>(() => loadTurnConfig());
+
+  const updateTurnConfig = useCallback((next: TurnConfig) => {
+    setTurnConfig(next);
+    try {
+      localStorage.setItem('tp_plus_turn', JSON.stringify(next));
+    } catch {
+      // ignore
+    }
+  }, []);
 
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [typingPeers, setTypingPeers] = useState<Record<string, string>>({});
@@ -907,7 +966,7 @@ export function useTelepartyP2P(videoRef: React.RefObject<HTMLVideoElement | nul
   // Create a peer connection entry for Host or Guest
   const createPeerEntry = useCallback(
     (slotId: string, peerRole: PeerRole): InternalPeerConn => {
-      const pc = new RTCPeerConnection(ICE_SERVERS);
+      const pc = new RTCPeerConnection(buildIceConfiguration());
       const entry: InternalPeerConn = {
         slotId,
         peerId: randomId('pending'),
@@ -1051,13 +1110,17 @@ export function useTelepartyP2P(videoRef: React.RefObject<HTMLVideoElement | nul
       attachDataChannelHandlers(entry, dc);
 
       const offer = await entry.pc.createOffer();
+      const gatherPromise = waitForIceGathering(entry.pc);
       await entry.pc.setLocalDescription(offer);
-      await waitForIceGathering(entry.pc);
+      await gatherPromise;
+
+      const sdp = entry.pc.localDescription!.sdp;
+      setIceDiagnostic(summarizeSdpCandidates(sdp));
 
       const token = await encodeSignalToken({
         v: 1,
         kind: 'offer',
-        sdp: entry.pc.localDescription!.sdp,
+        sdp,
         peerId: selfId,
         name: displayNameRef.current,
         color: selfColor,
@@ -1091,13 +1154,17 @@ export function useTelepartyP2P(videoRef: React.RefObject<HTMLVideoElement | nul
     attachDataChannelHandlers(entry, dc);
 
     const offer = await entry.pc.createOffer();
+    const gatherPromise = waitForIceGathering(entry.pc);
     await entry.pc.setLocalDescription(offer);
-    await waitForIceGathering(entry.pc);
+    await gatherPromise;
+
+    const sdp = entry.pc.localDescription!.sdp;
+    setIceDiagnostic(summarizeSdpCandidates(sdp));
 
     const token = await encodeSignalToken({
       v: 1,
       kind: 'offer',
-      sdp: entry.pc.localDescription!.sdp,
+      sdp,
       peerId: selfId,
       name: displayNameRef.current,
       color: selfColor,
@@ -1193,13 +1260,17 @@ export function useTelepartyP2P(videoRef: React.RefObject<HTMLVideoElement | nul
       }
 
       const answer = await entry.pc.createAnswer();
+      const gatherPromise = waitForIceGathering(entry.pc);
       await entry.pc.setLocalDescription(answer);
-      await waitForIceGathering(entry.pc);
+      await gatherPromise;
+
+      const sdp = entry.pc.localDescription!.sdp;
+      setIceDiagnostic(summarizeSdpCandidates(sdp));
 
       const returnToken = await encodeSignalToken({
         v: 1,
         kind: 'answer',
-        sdp: entry.pc.localDescription!.sdp,
+        sdp,
         peerId: selfId,
         name: displayNameRef.current,
         color: selfColor,
@@ -1912,6 +1983,9 @@ export function useTelepartyP2P(videoRef: React.RefObject<HTMLVideoElement | nul
     isMicOn,
     remoteCallParticipants,
     callError,
+    iceDiagnostic,
+    turnConfig,
+    updateTurnConfig,
     startCall,
     leaveCall,
     toggleCamera,

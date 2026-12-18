@@ -178,6 +178,9 @@ export default function App() {
         guestConnectionState={p2p.guestConnectionState}
         localTabRooms={p2p.localTabRooms}
         initialInviteToken={initialInviteToken}
+        iceDiagnostic={p2p.iceDiagnostic}
+        turnConfig={p2p.turnConfig}
+        onUpdateTurnConfig={p2p.updateTurnConfig}
         onCreateParty={p2p.createPartyRoom}
         onCreateAdditionalInvite={p2p.createAdditionalInvite}
         onAcceptReturnToken={p2p.acceptGuestReturnToken}

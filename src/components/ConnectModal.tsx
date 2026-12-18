@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Check, Copy, LogOut, Plus, Share2, X } from 'lucide-react';
+import { Check, ChevronDown, Copy, LogOut, Plus, RefreshCw, Share2, X } from 'lucide-react';
+import { TurnConfig } from '../hooks/useTelepartyP2P';
 import { LocalTabRoom, PeerRole, PendingInviteSlot } from '../types/teleparty';
 
 interface ConnectModalProps {
@@ -16,6 +17,9 @@ interface ConnectModalProps {
   guestConnectionState: RTCPeerConnectionState | 'idle';
   localTabRooms: LocalTabRoom[];
   initialInviteToken?: string;
+  iceDiagnostic: string;
+  turnConfig: TurnConfig;
+  onUpdateTurnConfig: (cfg: TurnConfig) => void;
   onCreateParty: (customRoomName?: string) => Promise<PendingInviteSlot>;
   onCreateAdditionalInvite: () => Promise<PendingInviteSlot>;
   onAcceptReturnToken: (token: string, slotId?: string) => Promise<void>;
@@ -38,6 +42,9 @@ export const ConnectModal: React.FC<ConnectModalProps> = ({
   guestConnectionState,
   localTabRooms,
   initialInviteToken,
+  iceDiagnostic,
+  turnConfig,
+  onUpdateTurnConfig,
   onCreateParty,
   onCreateAdditionalInvite,
   onAcceptReturnToken,
@@ -49,6 +56,7 @@ export const ConnectModal: React.FC<ConnectModalProps> = ({
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [showTurnPanel, setShowTurnPanel] = useState(false);
 
   const [returnInputs, setReturnInputs] = useState<Record<string, string>>({});
   const [joinTokenInput, setJoinTokenInput] = useState<string>(initialInviteToken || '');
@@ -595,11 +603,96 @@ export const ConnectModal: React.FC<ConnectModalProps> = ({
                         <span>Share Code</span>
                       </button>
                     )}
+
+                    {guestConnectionState === 'failed' && joinTokenInput.trim() && (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => {
+                          setErrorMsg(null);
+                          setBusy(true);
+                          void onJoinWithInviteToken(joinTokenInput.trim())
+                            .catch((err) =>
+                              setErrorMsg(err instanceof Error ? err.message : 'Unable to refresh return code.')
+                            )
+                            .finally(() => setBusy(false));
+                        }}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-[#FCA5A5]/40 bg-[#DC2626]/15 px-3.5 py-2 text-xs font-medium text-[#FCA5A5] hover:bg-[#DC2626]/25 cursor-pointer min-h-[40px]"
+                      >
+                        <RefreshCw className="h-3.5 w-3.5" />
+                        <span>Refresh Return Code</span>
+                      </button>
+                    )}
                   </div>
+
+                  {guestConnectionState === 'failed' && (
+                    <div className="rounded border border-[#DC2626]/40 bg-[#DC2626]/10 p-3 text-xs text-[#FCA5A5] space-y-1">
+                      <p className="font-semibold">Peer-to-peer ICE check timed out or was blocked by NAT/Wi-Fi.</p>
+                      <p className="text-[#FCA5A5]/90">
+                        1. Make sure the Host pastes your Return Code within ~20 seconds (click <strong>Refresh Return Code</strong> for a fresh handshake).
+                      </p>
+                      <p className="text-[#FCA5A5]/90">
+                        2. If both devices are on the same home Wi-Fi or behind strict 4G/5G carrier NAT, configure a free TURN relay below (or use a Cloudflare HTTPS tunnel with one device on mobile data).
+                      </p>
+                    </div>
+                  )}
                 </div>
               )}
             </div>
           )}
+
+          {/* Diagnostics & Optional TURN Relay */}
+          <div className="border-t border-white/[0.08] pt-3">
+            <button
+              type="button"
+              onClick={() => setShowTurnPanel(!showTurnPanel)}
+              className="flex w-full items-center justify-between gap-2 text-xs text-[#9CA3AF] hover:text-[#F4F4F5] cursor-pointer py-1"
+            >
+              <span>
+                Network &amp; Firewall Relay (Optional TURN)
+                {iceDiagnostic && (
+                  <span className="ml-2 font-mono text-[11px] text-[#6B7280]">
+                    · {iceDiagnostic}
+                  </span>
+                )}
+              </span>
+              <ChevronDown
+                className={`h-4 w-4 transition-transform ${showTurnPanel ? 'rotate-180' : ''}`}
+              />
+            </button>
+
+            {showTurnPanel && (
+              <div className="mt-3 rounded-lg border border-white/[0.08] bg-[#0B0C0E] p-3.5 space-y-3 text-xs">
+                <p className="text-[#9CA3AF] leading-relaxed">
+                  Public STUN servers work across most networks without configuration. If strict corporate firewalls, same-Wi-Fi routers, or mobile CGNAT block direct connections, paste free TURN relay credentials (for example from{' '}
+                  <span className="text-[#F4F4F5] font-mono">metered.ca/tools/openrelay</span>) before creating/joining:
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <input
+                    type="text"
+                    value={turnConfig.url}
+                    onChange={(e) => onUpdateTurnConfig({ ...turnConfig, url: e.target.value })}
+                    placeholder="turn:global.relay.metered.ca:443?transport=tcp"
+                    className="rounded border border-white/[0.1] bg-[#131519] px-2.5 py-2 font-mono text-[11px] text-[#F4F4F5] placeholder:text-[#6B7280] focus:border-[#E5A93B] focus:outline-none"
+                  />
+                  <input
+                    type="text"
+                    value={turnConfig.username}
+                    onChange={(e) => onUpdateTurnConfig({ ...turnConfig, username: e.target.value })}
+                    placeholder="TURN username"
+                    className="rounded border border-white/[0.1] bg-[#131519] px-2.5 py-2 font-mono text-[11px] text-[#F4F4F5] placeholder:text-[#6B7280] focus:border-[#E5A93B] focus:outline-none"
+                  />
+                  <input
+                    type="password"
+                    value={turnConfig.credential}
+                    onChange={(e) => onUpdateTurnConfig({ ...turnConfig, credential: e.target.value })}
+                    placeholder="TURN credential"
+                    className="rounded border border-white/[0.1] bg-[#131519] px-2.5 py-2 font-mono text-[11px] text-[#F4F4F5] placeholder:text-[#6B7280] focus:border-[#E5A93B] focus:outline-none"
+                  />
+                </div>
+              </div>
+            )}
+          </div>
         </div>
       </div>
     </div>
