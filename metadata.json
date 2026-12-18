@@ -1,0 +1,6 @@
+{
+  "name": "Teleparty Plus",
+  "description": "Zero-server peer-to-peer WebRTC watch party with real-time video synchronization, live media streaming, and synchronized chat.",
+  "requestFramePermissions": ["camera", "microphone"],
+  "majorCapabilities": []
+}

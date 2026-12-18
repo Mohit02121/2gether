@@ -1,0 +1,1928 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { decodeSignalToken, encodeSignalToken } from '../lib/compression';
+import { createDemoReelStream, DemoReelHandle } from '../lib/demoReel';
+import { extractYouTubeVideoId } from '../lib/youtube';
+import {
+  CallParticipant,
+  ChatMessage,
+  ControlPolicy,
+  DataChannelPacket,
+  LocalTabRoom,
+  MediaDescriptor,
+  PeerInfo,
+  PeerRole,
+  PendingInviteSlot,
+  ReactionBurst,
+  StreamOwnerMeta,
+  SyncLogEntry,
+} from '../types/teleparty';
+
+const ICE_SERVERS: RTCConfiguration = {
+  iceServers: [
+    { urls: 'stun:stun.l.google.com:19302' },
+    { urls: 'stun:stun1.l.google.com:19302' },
+    { urls: 'stun:stun2.l.google.com:19302' },
+  ],
+};
+
+const PEER_COLORS = ['#E5A93B', '#60A5FA', '#34D399', '#F472B6', '#A78BFA', '#FB923C'];
+const LOCAL_SIGNAL_CHANNEL = 'teleparty-plus-local-signal';
+
+function randomId(prefix = 'id'): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `${prefix}-${crypto.randomUUID().slice(0, 8)}`;
+  }
+  return `${prefix}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function pickColor(seed: string): string {
+  let hash = 0;
+  for (let i = 0; i < seed.length; i++) {
+    hash = (hash * 31 + seed.charCodeAt(i)) >>> 0;
+  }
+  return PEER_COLORS[hash % PEER_COLORS.length];
+}
+
+function waitForIceGathering(pc: RTCPeerConnection, timeoutMs = 2400): Promise<void> {
+  if (pc.iceGatheringState === 'complete') {
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      pc.removeEventListener('icegatheringstatechange', onStateChange);
+      clearTimeout(timer);
+      resolve();
+    };
+    const onStateChange = () => {
+      if (pc.iceGatheringState === 'complete') {
+        finish();
+      }
+    };
+    const timer = window.setTimeout(finish, timeoutMs);
+    pc.addEventListener('icegatheringstatechange', onStateChange);
+  });
+}
+
+interface InternalPeerConn {
+  slotId: string;
+  peerId: string;
+  name: string;
+  color: string;
+  role: PeerRole;
+  pc: RTCPeerConnection;
+  dc: RTCDataChannel | null;
+  rttMs: number | null;
+  driftMs: number | null;
+  clockOffsetMs: number;
+  makingOffer: boolean;
+  broadcastSenders: RTCRtpSender[];
+  callSenders: RTCRtpSender[];
+  forwardedCallSenders: Map<string, RTCRtpSender[]>; // remotePeerId -> senders
+}
+
+export function useTelepartyP2P(videoRef: React.RefObject<HTMLVideoElement | null>) {
+  const [selfId] = useState(() => randomId('peer'));
+  const [displayName, setDisplayName] = useState<string>(() => {
+    try {
+      return localStorage.getItem('tp_plus_name') || 'Viewer ' + Math.floor(100 + Math.random() * 899);
+    } catch {
+      return 'Viewer';
+    }
+  });
+  const [selfColor] = useState(() => pickColor(selfId));
+
+  const [role, setRole] = useState<PeerRole>('host');
+  const [roomName, setRoomName] = useState<string>('Friday Screening Room');
+  const [roomActive, setRoomActive] = useState<boolean>(false);
+  const [controlPolicy, setControlPolicy] = useState<ControlPolicy>('everyone');
+
+  const [peers, setPeers] = useState<PeerInfo[]>([]);
+  const [inviteSlots, setInviteSlots] = useState<PendingInviteSlot[]>([]);
+  const [guestReturnToken, setGuestReturnToken] = useState<string>('');
+  const [guestConnectionState, setGuestConnectionState] = useState<RTCPeerConnectionState | 'idle'>('idle');
+  const [localTabRooms, setLocalTabRooms] = useState<LocalTabRoom[]>([]);
+
+  const [media, setMedia] = useState<MediaDescriptor>({
+    mode: 'none',
+    title: 'No media loaded',
+    isBroadcastingStream: false,
+  });
+  const [remoteMediaStream, setRemoteMediaStream] = useState<MediaStream | null>(null);
+  const [localBroadcastStream, setLocalBroadcastStream] = useState<MediaStream | null>(null);
+
+  // P2P Video / Voice Call state
+  const [localCallStream, setLocalCallStream] = useState<MediaStream | null>(null);
+  const [isInCall, setIsInCall] = useState<boolean>(false);
+  const [isCamOn, setIsCamOn] = useState<boolean>(false);
+  const [isMicOn, setIsMicOn] = useState<boolean>(false);
+  const [facingMode, setFacingMode] = useState<'user' | 'environment'>('user');
+  const [remoteCallParticipants, setRemoteCallParticipants] = useState<CallParticipant[]>([]);
+  const [callError, setCallError] = useState<string | null>(null);
+
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [typingPeers, setTypingPeers] = useState<Record<string, string>>({});
+  const [reactions, setReactions] = useState<ReactionBurst[]>([]);
+  const [syncLogs, setSyncLogs] = useState<SyncLogEntry[]>([]);
+  const [lastDriftMs, setLastDriftMs] = useState<number | null>(null);
+
+  // Refs for low-latency callbacks without stale closures
+  const connectionsRef = useRef<Map<string, InternalPeerConn>>(new Map());
+  const roleRef = useRef<PeerRole>(role);
+  const roomNameRef = useRef<string>(roomName);
+  const roomActiveRef = useRef<boolean>(roomActive);
+  const displayNameRef = useRef<string>(displayName);
+  const controlPolicyRef = useRef<ControlPolicy>(controlPolicy);
+  const mediaRef = useRef<MediaDescriptor>(media);
+  const localBroadcastStreamRef = useRef<MediaStream | null>(localBroadcastStream);
+  const localCallStreamRef = useRef<MediaStream | null>(localCallStream);
+  const isInCallRef = useRef<boolean>(isInCall);
+  const isCamOnRef = useRef<boolean>(isCamOn);
+  const isMicOnRef = useRef<boolean>(isMicOn);
+  const demoReelRef = useRef<DemoReelHandle | null>(null);
+
+  const streamDirectoryRef = useRef<Map<string, StreamOwnerMeta>>(new Map());
+  const remoteCallMapRef = useRef<Map<string, CallParticipant>>(new Map());
+
+  const seqRef = useRef<number>(0);
+  const lastRemoteSeqRef = useRef<number>(0);
+  const remoteSyncGuardUntilRef = useRef<number>(0);
+  const broadcastChannelRef = useRef<BroadcastChannel | null>(null);
+  const localRoomIdRef = useRef<string>(randomId('room'));
+  const [remoteSyncCommand, setRemoteSyncCommand] = useState<{
+    isPlaying: boolean;
+    currentTime: number;
+    playbackRate: number;
+    action: string;
+    nonce: number;
+  } | null>(null);
+
+  useEffect(() => {
+    roleRef.current = role;
+  }, [role]);
+  useEffect(() => {
+    roomNameRef.current = roomName;
+  }, [roomName]);
+  useEffect(() => {
+    roomActiveRef.current = roomActive;
+  }, [roomActive]);
+  useEffect(() => {
+    displayNameRef.current = displayName;
+    try {
+      localStorage.setItem('tp_plus_name', displayName);
+    } catch {
+      // ignore storage failure
+    }
+  }, [displayName]);
+  useEffect(() => {
+    controlPolicyRef.current = controlPolicy;
+  }, [controlPolicy]);
+  useEffect(() => {
+    mediaRef.current = media;
+  }, [media]);
+  useEffect(() => {
+    localBroadcastStreamRef.current = localBroadcastStream;
+  }, [localBroadcastStream]);
+  useEffect(() => {
+    localCallStreamRef.current = localCallStream;
+  }, [localCallStream]);
+  useEffect(() => {
+    isInCallRef.current = isInCall;
+  }, [isInCall]);
+  useEffect(() => {
+    isCamOnRef.current = isCamOn;
+  }, [isCamOn]);
+  useEffect(() => {
+    isMicOnRef.current = isMicOn;
+  }, [isMicOn]);
+
+  const flushRemoteCallParticipants = useCallback(() => {
+    setRemoteCallParticipants(
+      Array.from(remoteCallMapRef.current.values()).filter((p) => p.active)
+    );
+  }, []);
+
+  const appendSyncLog = useCallback((actor: string, action: string, detail: string) => {
+    setSyncLogs((prev) => [
+      {
+        id: randomId('log'),
+        timestamp: Date.now(),
+        actor,
+        action,
+        detail,
+      },
+      ...prev.slice(0, 39),
+    ]);
+  }, []);
+
+  const appendSystemMessage = useCallback((text: string) => {
+    setMessages((prev) => [
+      ...prev,
+      {
+        id: randomId('sys'),
+        senderId: 'system',
+        senderName: 'Party',
+        senderColor: '#9CA3AF',
+        text,
+        timestamp: Date.now(),
+        isSystem: true,
+      },
+    ]);
+  }, []);
+
+  const buildPeerRoster = useCallback((): PeerInfo[] => {
+    const list: PeerInfo[] = [
+      {
+        id: selfId,
+        name: displayNameRef.current,
+        color: selfColor,
+        role: roleRef.current,
+        connectionState: 'connected',
+        dataChannelState: 'open',
+        rttMs: 0,
+        driftMs: 0,
+      },
+    ];
+    connectionsRef.current.forEach((entry) => {
+      list.push({
+        id: entry.peerId,
+        name: entry.name,
+        color: entry.color,
+        role: entry.role,
+        connectionState: entry.pc.connectionState,
+        dataChannelState: entry.dc ? entry.dc.readyState : 'none',
+        rttMs: entry.rttMs,
+        driftMs: entry.driftMs,
+      });
+    });
+    return list;
+  }, [selfColor, selfId]);
+
+  const sendPacket = useCallback((dc: RTCDataChannel | null, packet: DataChannelPacket) => {
+    if (dc && dc.readyState === 'open') {
+      try {
+        dc.send(JSON.stringify(packet));
+      } catch {
+        // ignore closed channel race
+      }
+    }
+  }, []);
+
+  const broadcastPacket = useCallback(
+    (packet: DataChannelPacket, excludeSlotId?: string) => {
+      connectionsRef.current.forEach((entry, slotId) => {
+        if (excludeSlotId && slotId === excludeSlotId) return;
+        sendPacket(entry.dc, packet);
+      });
+    },
+    [sendPacket]
+  );
+
+  // Build stream ownership directory for any outgoing renegotiation offer
+  const buildLocalStreamDirectory = useCallback((): StreamOwnerMeta[] => {
+    const list: StreamOwnerMeta[] = [];
+    if (localBroadcastStreamRef.current) {
+      list.push({
+        streamId: localBroadcastStreamRef.current.id,
+        purpose: 'broadcast',
+        peerId: selfId,
+        peerName: displayNameRef.current,
+        peerColor: selfColor,
+      });
+    }
+    if (localCallStreamRef.current && isInCallRef.current) {
+      list.push({
+        streamId: localCallStreamRef.current.id,
+        purpose: 'call',
+        peerId: selfId,
+        peerName: displayNameRef.current,
+        peerColor: selfColor,
+        camOn: isCamOnRef.current,
+        micOn: isMicOnRef.current,
+      });
+    }
+    // Include forwarded guest call streams when Host
+    if (roleRef.current === 'host') {
+      remoteCallMapRef.current.forEach((p) => {
+        if (p.active && p.streamId) {
+          list.push({
+            streamId: p.streamId,
+            purpose: 'call',
+            peerId: p.peerId,
+            peerName: p.name,
+            peerColor: p.color,
+            camOn: p.camOn,
+            micOn: p.micOn,
+          });
+        }
+      });
+    }
+    return list;
+  }, [selfColor, selfId]);
+
+  const renegotiateEntry = useCallback(
+    async (entry: InternalPeerConn) => {
+      if (!entry.dc || entry.dc.readyState !== 'open') return;
+      if (entry.makingOffer) return;
+      try {
+        entry.makingOffer = true;
+        const offer = await entry.pc.createOffer();
+        await entry.pc.setLocalDescription(offer);
+        if (entry.pc.localDescription) {
+          sendPacket(entry.dc, {
+            type: 'renegotiate:offer',
+            sdp: entry.pc.localDescription.sdp,
+            streamDirectory: buildLocalStreamDirectory(),
+          });
+        }
+      } catch {
+        // ignore transient renegotiation error
+      } finally {
+        entry.makingOffer = false;
+      }
+    },
+    [buildLocalStreamDirectory, sendPacket]
+  );
+
+  const syncPeersState = useCallback(() => {
+    if (roleRef.current === 'host') {
+      const roster = buildPeerRoster();
+      setPeers(roster);
+      broadcastPacket({
+        type: 'roster:update',
+        roomName: roomNameRef.current,
+        controlPolicy: controlPolicyRef.current,
+        peers: roster,
+        media: mediaRef.current,
+      });
+    } else {
+      setPeers((prev) => {
+        const entry = Array.from(connectionsRef.current.values())[0];
+        if (!entry) return prev;
+        setGuestConnectionState(entry.pc.connectionState);
+        return prev;
+      });
+    }
+  }, [broadcastPacket, buildPeerRoster]);
+
+  // Apply remote sync state to local <video> (or YouTube iframe) safely without triggering echo loops
+  const applyRemoteSync = useCallback(
+    (packet: Extract<DataChannelPacket, { type: 'sync:state' }>, clockOffsetMs: number, rttMs: number | null) => {
+      if (packet.senderId === selfId) return;
+      lastRemoteSeqRef.current = packet.seq;
+
+      const oneWaySec = rttMs !== null ? rttMs / 2000 : 0.04;
+      const elapsedSinceSend = Math.max(0, (Date.now() - (packet.sentAtWall + clockOffsetMs)) / 1000);
+      const targetTime = packet.isPlaying
+        ? packet.currentTime + (oneWaySec + Math.min(elapsedSinceSend, 1.5)) * packet.playbackRate
+        : packet.currentTime;
+
+      remoteSyncGuardUntilRef.current = performance.now() + 500;
+
+      if (mediaRef.current.mode === 'youtube') {
+        setRemoteSyncCommand({
+          isPlaying: packet.isPlaying,
+          currentTime: targetTime,
+          playbackRate: packet.playbackRate,
+          action: packet.action,
+          nonce: Date.now() + Math.random(),
+        });
+        if (packet.action !== 'heartbeat') {
+          appendSyncLog(packet.senderName, packet.action, `YouTube t=${targetTime.toFixed(1)}s`);
+        }
+        return;
+      }
+
+      const video = videoRef.current;
+      if (!video) return;
+
+      const isLiveStream = Boolean(video.srcObject);
+
+      const driftSec = isLiveStream ? 0 : video.currentTime - targetTime;
+      const driftMs = Math.round(driftSec * 1000);
+      setLastDriftMs(driftMs);
+
+      if (!isLiveStream) {
+        if (packet.action === 'seek' || Math.abs(driftSec) > 0.45) {
+          if (Number.isFinite(targetTime) && targetTime >= 0) {
+            video.currentTime = targetTime;
+          }
+          video.playbackRate = packet.playbackRate;
+        } else if (packet.isPlaying && Math.abs(driftSec) > 0.14) {
+          const nudge = driftSec > 0 ? 0.96 : 1.04;
+          video.playbackRate = Number((packet.playbackRate * nudge).toFixed(2));
+        } else if (Math.abs(video.playbackRate - packet.playbackRate) > 0.01) {
+          video.playbackRate = packet.playbackRate;
+        }
+      }
+
+      if (packet.isPlaying && video.paused) {
+        video.play().catch((err) => {
+          if (err && (err.name === 'NotAllowedError' || String(err).includes('play()'))) {
+            video.muted = true;
+            video.play().catch(() => {});
+          }
+        });
+      } else if (!packet.isPlaying && !video.paused) {
+        video.pause();
+      }
+
+      if (packet.action !== 'heartbeat') {
+        appendSyncLog(
+          packet.senderName,
+          packet.action,
+          isLiveStream ? 'Stream state synced' : `t=${packet.currentTime.toFixed(1)}s (drift ${driftMs}ms)`
+        );
+      }
+    },
+    [appendSyncLog, selfId, videoRef]
+  );
+
+  // Attach or detach local cinema broadcast stream across all active peers
+  const pushBroadcastStreamToPeers = useCallback(
+    async (stream: MediaStream | null) => {
+      const entries = Array.from(connectionsRef.current.values());
+      for (const entry of entries) {
+        entry.broadcastSenders.forEach((sender) => {
+          try {
+            entry.pc.removeTrack(sender);
+          } catch {
+            // ignore
+          }
+        });
+        entry.broadcastSenders = [];
+        if (stream) {
+          stream.getTracks().forEach((track) => {
+            entry.broadcastSenders.push(entry.pc.addTrack(track, stream));
+          });
+        }
+        await renegotiateEntry(entry);
+      }
+    },
+    [renegotiateEntry]
+  );
+
+  // Attach or detach local webcam/mic call stream across all active peers
+  const pushCallStreamToPeers = useCallback(
+    async (stream: MediaStream | null) => {
+      const entries = Array.from(connectionsRef.current.values());
+      for (const entry of entries) {
+        entry.callSenders.forEach((sender) => {
+          try {
+            entry.pc.removeTrack(sender);
+          } catch {
+            // ignore
+          }
+        });
+        entry.callSenders = [];
+        if (stream) {
+          stream.getTracks().forEach((track) => {
+            entry.callSenders.push(entry.pc.addTrack(track, stream));
+          });
+        }
+        await renegotiateEntry(entry);
+      }
+    },
+    [renegotiateEntry]
+  );
+
+  // Forward a Guest's call stream tracks to all other Guests (Host Hub multi-party call)
+  const forwardGuestCallToOtherPeers = useCallback(
+    async (sourceSlotId: string, meta: CallParticipant, stream: MediaStream) => {
+      if (roleRef.current !== 'host') return;
+      const entries = Array.from(connectionsRef.current.values());
+      for (const other of entries) {
+        if (other.slotId === sourceSlotId) continue;
+        const existingSenders = other.forwardedCallSenders.get(meta.peerId) || [];
+        existingSenders.forEach((s) => {
+          try {
+            other.pc.removeTrack(s);
+          } catch {
+            // ignore
+          }
+        });
+        const newSenders: RTCRtpSender[] = [];
+        stream.getTracks().forEach((track) => {
+          newSenders.push(other.pc.addTrack(track, stream));
+        });
+        other.forwardedCallSenders.set(meta.peerId, newSenders);
+        await renegotiateEntry(other);
+      }
+    },
+    [renegotiateEntry]
+  );
+
+  const removeForwardedGuestCall = useCallback(
+    async (peerId: string) => {
+      if (roleRef.current !== 'host') return;
+      const entries = Array.from(connectionsRef.current.values());
+      for (const other of entries) {
+        const existing = other.forwardedCallSenders.get(peerId);
+        if (existing && existing.length > 0) {
+          existing.forEach((s) => {
+            try {
+              other.pc.removeTrack(s);
+            } catch {
+              // ignore
+            }
+          });
+          other.forwardedCallSenders.delete(peerId);
+          await renegotiateEntry(other);
+        }
+      }
+    },
+    [renegotiateEntry]
+  );
+
+  // Wire up incoming DataChannel messages for a peer connection
+  const attachDataChannelHandlers = useCallback(
+    (entry: InternalPeerConn, dc: RTCDataChannel) => {
+      entry.dc = dc;
+
+      dc.onopen = () => {
+        sendPacket(dc, {
+          type: 'hello',
+          peerId: selfId,
+          name: displayNameRef.current,
+          color: selfColor,
+          role: roleRef.current,
+        });
+
+        setInviteSlots((prev) =>
+          prev.map((s) => (s.slotId === entry.slotId ? { ...s, status: 'connected' } : s))
+        );
+
+        // Announce our current call state if we are already in a call
+        if (isInCallRef.current && localCallStreamRef.current) {
+          sendPacket(dc, {
+            type: 'call:state',
+            peerId: selfId,
+            name: displayNameRef.current,
+            color: selfColor,
+            camOn: isCamOnRef.current,
+            micOn: isMicOnRef.current,
+            active: true,
+            streamId: localCallStreamRef.current.id,
+          });
+        }
+
+        if (roleRef.current === 'host') {
+          // If Host already has forwarded remote call peers, announce them and forward tracks
+          remoteCallMapRef.current.forEach((p) => {
+            if (p.active && p.peerId !== entry.peerId) {
+              sendPacket(dc, {
+                type: 'call:state',
+                peerId: p.peerId,
+                name: p.name,
+                color: p.color,
+                camOn: p.camOn,
+                micOn: p.micOn,
+                active: true,
+                streamId: p.streamId,
+              });
+              if (p.stream) {
+                const newSenders: RTCRtpSender[] = [];
+                p.stream.getTracks().forEach((track) => {
+                  newSenders.push(entry.pc.addTrack(track, p.stream!));
+                });
+                entry.forwardedCallSenders.set(p.peerId, newSenders);
+                void renegotiateEntry(entry);
+              }
+            }
+          });
+
+          syncPeersState();
+          const video = videoRef.current;
+          if (video && mediaRef.current.mode !== 'none') {
+            sendPacket(dc, {
+              type: 'media:announce',
+              media: mediaRef.current,
+              senderName: displayNameRef.current,
+            });
+            sendPacket(dc, {
+              type: 'sync:state',
+              isPlaying: !video.paused,
+              currentTime: video.currentTime || 0,
+              playbackRate: video.playbackRate || 1,
+              sentAtWall: Date.now(),
+              seq: ++seqRef.current,
+              senderId: selfId,
+              senderName: displayNameRef.current,
+              action: 'heartbeat',
+            });
+          }
+        }
+      };
+
+      dc.onclose = () => {
+        if (remoteCallMapRef.current.has(entry.peerId)) {
+          remoteCallMapRef.current.delete(entry.peerId);
+          flushRemoteCallParticipants();
+          void removeForwardedGuestCall(entry.peerId);
+        }
+        if (roleRef.current === 'host') {
+          appendSystemMessage(`${entry.name} disconnected.`);
+          connectionsRef.current.delete(entry.slotId);
+          syncPeersState();
+        } else {
+          setGuestConnectionState('disconnected');
+          appendSystemMessage('Disconnected from party host.');
+        }
+      };
+
+      dc.onmessage = async (event) => {
+        let packet: DataChannelPacket;
+        try {
+          packet = JSON.parse(event.data) as DataChannelPacket;
+        } catch {
+          return;
+        }
+
+        switch (packet.type) {
+          case 'hello': {
+            const isFirstHello = entry.peerId !== packet.peerId || entry.name === 'Connecting peer...';
+            entry.peerId = packet.peerId;
+            entry.name = packet.name;
+            entry.color = packet.color;
+            entry.role = packet.role;
+            if (isFirstHello) {
+              appendSystemMessage(`${packet.name} joined the party.`);
+              appendSyncLog(packet.name, 'joined', 'WebRTC DataChannel open');
+            }
+            if (roleRef.current === 'host') {
+              syncPeersState();
+            }
+            break;
+          }
+
+          case 'roster:update': {
+            if (roleRef.current === 'guest') {
+              setRoomName(packet.roomName);
+              setControlPolicy(packet.controlPolicy);
+              setPeers(packet.peers);
+              if (
+                packet.media.mode !== 'none' &&
+                packet.media.mode !== mediaRef.current.mode &&
+                !packet.media.isBroadcastingStream
+              ) {
+                setMedia(packet.media);
+              } else if (packet.media.isBroadcastingStream && mediaRef.current.mode !== 'remote-stream') {
+                setMedia({
+                  mode: 'remote-stream',
+                  title: packet.media.title,
+                  isBroadcastingStream: true,
+                  streamId: packet.media.streamId,
+                });
+              }
+            }
+            break;
+          }
+
+          case 'policy:update': {
+            setControlPolicy(packet.controlPolicy);
+            appendSystemMessage(
+              packet.controlPolicy === 'host-only'
+                ? 'Playback controls restricted to Host.'
+                : 'Everyone in the party can control playback.'
+            );
+            break;
+          }
+
+          case 'media:announce': {
+            if (packet.media.streamId) {
+              streamDirectoryRef.current.set(packet.media.streamId, {
+                streamId: packet.media.streamId,
+                purpose: 'broadcast',
+                peerId: entry.peerId,
+                peerName: packet.senderName,
+                peerColor: entry.color,
+              });
+            }
+            if (packet.media.isBroadcastingStream) {
+              setMedia({
+                mode: 'remote-stream',
+                title: packet.media.title,
+                isBroadcastingStream: true,
+                streamId: packet.media.streamId,
+              });
+            } else {
+              setRemoteMediaStream(null);
+              setMedia(packet.media);
+            }
+            appendSystemMessage(`${packet.senderName} loaded "${packet.media.title}".`);
+            appendSyncLog(packet.senderName, 'media', packet.media.title);
+            if (roleRef.current === 'host') {
+              broadcastPacket(packet, entry.slotId);
+            }
+            break;
+          }
+
+          case 'call:state': {
+            if (packet.peerId === selfId) return;
+            if (packet.streamId) {
+              streamDirectoryRef.current.set(packet.streamId, {
+                streamId: packet.streamId,
+                purpose: 'call',
+                peerId: packet.peerId,
+                peerName: packet.name,
+                peerColor: packet.color,
+                camOn: packet.camOn,
+                micOn: packet.micOn,
+              });
+            }
+            if (!packet.active) {
+              remoteCallMapRef.current.delete(packet.peerId);
+              flushRemoteCallParticipants();
+              if (roleRef.current === 'host') {
+                void removeForwardedGuestCall(packet.peerId);
+                broadcastPacket(packet, entry.slotId);
+              }
+            } else {
+              const prev = remoteCallMapRef.current.get(packet.peerId);
+              remoteCallMapRef.current.set(packet.peerId, {
+                peerId: packet.peerId,
+                name: packet.name,
+                color: packet.color,
+                camOn: packet.camOn,
+                micOn: packet.micOn,
+                active: true,
+                streamId: packet.streamId || prev?.streamId,
+                stream: prev?.stream || null,
+              });
+              flushRemoteCallParticipants();
+              if (roleRef.current === 'host') {
+                broadcastPacket(packet, entry.slotId);
+              }
+            }
+            break;
+          }
+
+          case 'sync:state': {
+            if (
+              roleRef.current === 'host' &&
+              controlPolicyRef.current === 'host-only' &&
+              entry.role !== 'host'
+            ) {
+              return;
+            }
+            applyRemoteSync(packet, entry.clockOffsetMs, entry.rttMs);
+            if (roleRef.current === 'host') {
+              broadcastPacket(packet, entry.slotId);
+            }
+            break;
+          }
+
+          case 'chat:msg': {
+            setMessages((prev) => {
+              if (prev.some((m) => m.id === packet.message.id)) return prev;
+              return [...prev, packet.message];
+            });
+            if (roleRef.current === 'host') {
+              broadcastPacket(packet, entry.slotId);
+            }
+            break;
+          }
+
+          case 'chat:typing': {
+            setTypingPeers((prev) => {
+              const next = { ...prev };
+              if (packet.isTyping) {
+                next[packet.senderId] = packet.senderName;
+              } else {
+                delete next[packet.senderId];
+              }
+              return next;
+            });
+            if (roleRef.current === 'host') {
+              broadcastPacket(packet, entry.slotId);
+            }
+            break;
+          }
+
+          case 'reaction:burst': {
+            setReactions((prev) => [...prev.slice(-18), packet.reaction]);
+            if (roleRef.current === 'host') {
+              broadcastPacket(packet, entry.slotId);
+            }
+            break;
+          }
+
+          case 'ping': {
+            sendPacket(dc, {
+              type: 'pong',
+              t0: packet.t0,
+              echoWall: packet.sentAtWall,
+              respondedAtWall: Date.now(),
+            });
+            break;
+          }
+
+          case 'pong': {
+            const rtt = Math.max(1, Math.round(performance.now() - packet.t0));
+            const estimatedRemoteNow = packet.respondedAtWall + rtt / 2;
+            entry.rttMs = rtt;
+            entry.clockOffsetMs = Date.now() - estimatedRemoteNow;
+            if (roleRef.current === 'host') {
+              syncPeersState();
+            } else {
+              setPeers((prev) =>
+                prev.map((p) => (p.role === 'host' ? { ...p, rttMs: rtt } : p))
+              );
+            }
+            break;
+          }
+
+          case 'renegotiate:offer': {
+            if (packet.streamDirectory) {
+              packet.streamDirectory.forEach((meta) => {
+                streamDirectoryRef.current.set(meta.streamId, meta);
+              });
+            }
+            const isPolite = roleRef.current === 'guest';
+            const offerCollision = entry.makingOffer || entry.pc.signalingState !== 'stable';
+            const ignoreOffer = !isPolite && offerCollision;
+            if (ignoreOffer) {
+              return;
+            }
+            try {
+              await entry.pc.setRemoteDescription({ type: 'offer', sdp: packet.sdp });
+              const answer = await entry.pc.createAnswer();
+              await entry.pc.setLocalDescription(answer);
+              if (entry.pc.localDescription) {
+                sendPacket(dc, {
+                  type: 'renegotiate:answer',
+                  sdp: entry.pc.localDescription.sdp,
+                });
+              }
+            } catch {
+              // ignore transient renegotiation errors
+            }
+            break;
+          }
+
+          case 'renegotiate:answer': {
+            try {
+              await entry.pc.setRemoteDescription({ type: 'answer', sdp: packet.sdp });
+            } catch {
+              // ignore
+            }
+            break;
+          }
+        }
+      };
+    },
+    [
+      appendSyncLog,
+      appendSystemMessage,
+      applyRemoteSync,
+      broadcastPacket,
+      flushRemoteCallParticipants,
+      removeForwardedGuestCall,
+      renegotiateEntry,
+      selfColor,
+      selfId,
+      sendPacket,
+      syncPeersState,
+      videoRef,
+    ]
+  );
+
+  // Create a peer connection entry for Host or Guest
+  const createPeerEntry = useCallback(
+    (slotId: string, peerRole: PeerRole): InternalPeerConn => {
+      const pc = new RTCPeerConnection(ICE_SERVERS);
+      const entry: InternalPeerConn = {
+        slotId,
+        peerId: randomId('pending'),
+        name: 'Connecting peer...',
+        color: '#9CA3AF',
+        role: peerRole,
+        pc,
+        dc: null,
+        rttMs: null,
+        driftMs: null,
+        clockOffsetMs: 0,
+        makingOffer: false,
+        broadcastSenders: [],
+        callSenders: [],
+        forwardedCallSenders: new Map(),
+      };
+
+      pc.onconnectionstatechange = () => {
+        if (roleRef.current === 'guest') {
+          setGuestConnectionState(pc.connectionState);
+        }
+        if (pc.connectionState === 'failed' || pc.connectionState === 'closed') {
+          setInviteSlots((prev) =>
+            prev.map((s) =>
+              s.slotId === slotId && s.status !== 'connected'
+                ? { ...s, status: 'failed', error: 'ICE connection failed. Try generating a fresh invite.' }
+                : s
+            )
+          );
+        }
+        syncPeersState();
+      };
+
+      pc.ontrack = (event) => {
+        const stream = event.streams[0] || new MediaStream([event.track]);
+        const dirMeta = streamDirectoryRef.current.get(stream.id);
+
+        const isBroadcast =
+          dirMeta?.purpose === 'broadcast' ||
+          (mediaRef.current.streamId && mediaRef.current.streamId === stream.id) ||
+          (mediaRef.current.isBroadcastingStream && dirMeta?.purpose !== 'call');
+
+        if (isBroadcast) {
+          setRemoteMediaStream(stream);
+          setMedia((prev) => ({
+            mode: 'remote-stream',
+            title: prev.title && prev.title !== 'No media loaded' ? prev.title : 'Host Live Broadcast',
+            isBroadcastingStream: true,
+            streamId: stream.id,
+          }));
+          return;
+        }
+
+        // Otherwise this is a Peer Video / Voice Call stream
+        const targetPeerId = dirMeta?.peerId || entry.peerId;
+        const targetName = dirMeta?.peerName || entry.name;
+        const targetColor = dirMeta?.peerColor || entry.color;
+
+        const existing = remoteCallMapRef.current.get(targetPeerId);
+        const updated: CallParticipant = {
+          peerId: targetPeerId,
+          name: targetName,
+          color: targetColor,
+          camOn: dirMeta?.camOn ?? existing?.camOn ?? stream.getVideoTracks().length > 0,
+          micOn: dirMeta?.micOn ?? existing?.micOn ?? stream.getAudioTracks().length > 0,
+          active: true,
+          streamId: stream.id,
+          stream,
+        };
+        remoteCallMapRef.current.set(targetPeerId, updated);
+        flushRemoteCallParticipants();
+
+        // Listen for track removal / ending so participant tile updates cleanly
+        event.track.onended = () => {
+          const cur = remoteCallMapRef.current.get(targetPeerId);
+          if (cur && cur.stream) {
+            const hasLive = cur.stream.getTracks().some((t) => t.readyState === 'live');
+            if (!hasLive) {
+              remoteCallMapRef.current.delete(targetPeerId);
+              flushRemoteCallParticipants();
+            }
+          }
+        };
+
+        // If Host, forward this guest's call stream to any other connected guests
+        if (roleRef.current === 'host' && targetPeerId !== selfId) {
+          void forwardGuestCallToOtherPeers(entry.slotId, updated, stream);
+        }
+      };
+
+      connectionsRef.current.set(slotId, entry);
+      return entry;
+    },
+    [flushRemoteCallParticipants, forwardGuestCallToOtherPeers, selfId, syncPeersState]
+  );
+
+  // Attach any active local broadcast & call streams before generating an offer
+  const attachActiveLocalStreamsToEntry = useCallback((entry: InternalPeerConn) => {
+    if (localBroadcastStreamRef.current) {
+      localBroadcastStreamRef.current.getTracks().forEach((track) => {
+        entry.broadcastSenders.push(entry.pc.addTrack(track, localBroadcastStreamRef.current!));
+      });
+    }
+    if (localCallStreamRef.current && isInCallRef.current) {
+      localCallStreamRef.current.getTracks().forEach((track) => {
+        entry.callSenders.push(entry.pc.addTrack(track, localCallStreamRef.current!));
+      });
+    }
+  }, []);
+
+  // Start hosting a new watch party
+  const createPartyRoom = useCallback(
+    async (customRoomName?: string): Promise<PendingInviteSlot> => {
+      if (customRoomName?.trim()) {
+        setRoomName(customRoomName.trim());
+        roomNameRef.current = customRoomName.trim();
+      }
+      setRole('host');
+      roleRef.current = 'host';
+      setRoomActive(true);
+      roomActiveRef.current = true;
+      setRemoteMediaStream(null);
+      setPeers([
+        {
+          id: selfId,
+          name: displayNameRef.current,
+          color: selfColor,
+          role: 'host',
+          connectionState: 'connected',
+          dataChannelState: 'open',
+          rttMs: 0,
+          driftMs: 0,
+        },
+      ]);
+
+      const slotId = randomId('slot');
+      const entry = createPeerEntry(slotId, 'guest');
+      attachActiveLocalStreamsToEntry(entry);
+
+      const dc = entry.pc.createDataChannel('teleparty-sync', { ordered: true });
+      attachDataChannelHandlers(entry, dc);
+
+      const offer = await entry.pc.createOffer();
+      await entry.pc.setLocalDescription(offer);
+      await waitForIceGathering(entry.pc);
+
+      const token = await encodeSignalToken({
+        v: 1,
+        kind: 'offer',
+        sdp: entry.pc.localDescription!.sdp,
+        peerId: selfId,
+        name: displayNameRef.current,
+        color: selfColor,
+        roomName: roomNameRef.current,
+        slotId,
+      });
+
+      const baseUrl = `${window.location.origin}${window.location.pathname}`;
+      const inviteUrl = `${baseUrl}#join=${encodeURIComponent(token)}`;
+      const slot: PendingInviteSlot = {
+        slotId,
+        inviteToken: token,
+        inviteUrl,
+        createdAt: Date.now(),
+        status: 'waiting-answer',
+      };
+      setInviteSlots((prev) => [slot, ...prev]);
+      appendSystemMessage(`Party "${roomNameRef.current}" created. Share an invite link to connect peers.`);
+      return slot;
+    },
+    [appendSystemMessage, attachActiveLocalStreamsToEntry, attachDataChannelHandlers, createPeerEntry, selfColor, selfId]
+  );
+
+  // Create an additional guest invite slot while hosting
+  const createAdditionalInvite = useCallback(async (): Promise<PendingInviteSlot> => {
+    const slotId = randomId('slot');
+    const entry = createPeerEntry(slotId, 'guest');
+    attachActiveLocalStreamsToEntry(entry);
+
+    const dc = entry.pc.createDataChannel('teleparty-sync', { ordered: true });
+    attachDataChannelHandlers(entry, dc);
+
+    const offer = await entry.pc.createOffer();
+    await entry.pc.setLocalDescription(offer);
+    await waitForIceGathering(entry.pc);
+
+    const token = await encodeSignalToken({
+      v: 1,
+      kind: 'offer',
+      sdp: entry.pc.localDescription!.sdp,
+      peerId: selfId,
+      name: displayNameRef.current,
+      color: selfColor,
+      roomName: roomNameRef.current,
+      slotId,
+    });
+
+    const baseUrl = `${window.location.origin}${window.location.pathname}`;
+    const inviteUrl = `${baseUrl}#join=${encodeURIComponent(token)}`;
+    const slot: PendingInviteSlot = {
+      slotId,
+      inviteToken: token,
+      inviteUrl,
+      createdAt: Date.now(),
+      status: 'waiting-answer',
+    };
+    setInviteSlots((prev) => [slot, ...prev]);
+    return slot;
+  }, [attachActiveLocalStreamsToEntry, attachDataChannelHandlers, createPeerEntry, selfColor, selfId]);
+
+  // Host accepts a Guest's Return Code
+  const acceptGuestReturnToken = useCallback(async (rawToken: string, targetSlotId?: string) => {
+    const envelope = await decodeSignalToken(rawToken);
+    if (envelope.kind !== 'answer') {
+      throw new Error('Expected a Guest Return Code (answer), but received an Invite Offer.');
+    }
+
+    const slotIdToUse =
+      targetSlotId ||
+      (connectionsRef.current.has(envelope.slotId) ? envelope.slotId : undefined) ||
+      Array.from(connectionsRef.current.keys()).find((id) => {
+        const c = connectionsRef.current.get(id);
+        return c && !c.pc.currentRemoteDescription;
+      });
+
+    if (!slotIdToUse) {
+      throw new Error('No matching open invite slot found. Create a new guest invite first.');
+    }
+
+    const entry = connectionsRef.current.get(slotIdToUse);
+    if (!entry) {
+      throw new Error('Invite slot expired or closed.');
+    }
+
+    entry.peerId = envelope.peerId;
+    entry.name = envelope.name;
+    entry.color = envelope.color;
+
+    setInviteSlots((prev) =>
+      prev.map((s) => (s.slotId === slotIdToUse ? { ...s, status: 'connecting', error: undefined } : s))
+    );
+
+    await entry.pc.setRemoteDescription({ type: 'answer', sdp: envelope.sdp });
+  }, []);
+
+  // Guest joins using Host's Invite Link or Invite Code
+  const joinWithInviteToken = useCallback(
+    async (rawToken: string): Promise<string> => {
+      const envelope = await decodeSignalToken(rawToken);
+      if (envelope.kind !== 'offer') {
+        throw new Error('Expected a Host Invite Link or Code (offer), but received an answer token.');
+      }
+
+      connectionsRef.current.forEach((c) => c.pc.close());
+      connectionsRef.current.clear();
+      remoteCallMapRef.current.clear();
+      flushRemoteCallParticipants();
+
+      setRole('guest');
+      roleRef.current = 'guest';
+      setRoomName(envelope.roomName || 'Watch Party');
+      roomNameRef.current = envelope.roomName || 'Watch Party';
+      setRoomActive(true);
+      roomActiveRef.current = true;
+      setGuestConnectionState('connecting');
+
+      const entry = createPeerEntry(envelope.slotId, 'host');
+      entry.peerId = envelope.peerId;
+      entry.name = envelope.name;
+      entry.color = envelope.color;
+
+      entry.pc.ondatachannel = (ev) => {
+        attachDataChannelHandlers(entry, ev.channel);
+      };
+
+      await entry.pc.setRemoteDescription({ type: 'offer', sdp: envelope.sdp });
+
+      // Attach Guest's call stream if already in call before answering
+      if (localCallStreamRef.current && isInCallRef.current) {
+        localCallStreamRef.current.getTracks().forEach((track) => {
+          entry.callSenders.push(entry.pc.addTrack(track, localCallStreamRef.current!));
+        });
+      }
+
+      const answer = await entry.pc.createAnswer();
+      await entry.pc.setLocalDescription(answer);
+      await waitForIceGathering(entry.pc);
+
+      const returnToken = await encodeSignalToken({
+        v: 1,
+        kind: 'answer',
+        sdp: entry.pc.localDescription!.sdp,
+        peerId: selfId,
+        name: displayNameRef.current,
+        color: selfColor,
+        roomName: envelope.roomName,
+        slotId: envelope.slotId,
+      });
+
+      setGuestReturnToken(returnToken);
+      setPeers([
+        {
+          id: envelope.peerId,
+          name: envelope.name,
+          color: envelope.color,
+          role: 'host',
+          connectionState: 'connecting',
+          dataChannelState: 'connecting',
+          rttMs: null,
+          driftMs: null,
+        },
+        {
+          id: selfId,
+          name: displayNameRef.current,
+          color: selfColor,
+          role: 'guest',
+          connectionState: 'connected',
+          dataChannelState: 'open',
+          rttMs: 0,
+          driftMs: 0,
+        },
+      ]);
+
+      return returnToken;
+    },
+    [attachDataChannelHandlers, createPeerEntry, flushRemoteCallParticipants, selfColor, selfId]
+  );
+
+  // Same-browser tab discovery & 1-click WebRTC auto-handshake via BroadcastChannel
+  useEffect(() => {
+    if (typeof BroadcastChannel === 'undefined') return;
+    const bc = new BroadcastChannel(LOCAL_SIGNAL_CHANNEL);
+    broadcastChannelRef.current = bc;
+
+    bc.onmessage = async (event) => {
+      const data = event.data as
+        | { type: 'room:announce'; roomId: string; roomName: string; hostName: string; peerCount: number }
+        | { type: 'local:join-request'; targetRoomId: string; requesterId: string }
+        | { type: 'local:offer'; requesterId: string; token: string }
+        | { type: 'local:answer'; targetRoomId: string; slotId: string; token: string };
+
+      if (!data) return;
+
+      if (data.type === 'room:announce' && data.roomId !== localRoomIdRef.current) {
+        setLocalTabRooms((prev) => {
+          const filtered = prev.filter((r) => r.roomId !== data.roomId && Date.now() - r.updatedAt < 5000);
+          return [
+            ...filtered,
+            {
+              roomId: data.roomId,
+              roomName: data.roomName,
+              hostName: data.hostName,
+              peerCount: data.peerCount,
+              updatedAt: Date.now(),
+            },
+          ];
+        });
+      }
+
+      if (
+        data.type === 'local:join-request' &&
+        roomActiveRef.current &&
+        roleRef.current === 'host' &&
+        data.targetRoomId === localRoomIdRef.current
+      ) {
+        const slot = await createAdditionalInvite();
+        bc.postMessage({
+          type: 'local:offer',
+          requesterId: data.requesterId,
+          token: slot.inviteToken,
+        });
+      }
+
+      if (data.type === 'local:offer' && data.requesterId === selfId) {
+        const returnToken = await joinWithInviteToken(data.token);
+        const decoded = await decodeSignalToken(data.token);
+        bc.postMessage({
+          type: 'local:answer',
+          targetRoomId: '',
+          slotId: decoded.slotId,
+          token: returnToken,
+        });
+      }
+
+      if (data.type === 'local:answer' && roomActiveRef.current && roleRef.current === 'host') {
+        if (connectionsRef.current.has(data.slotId)) {
+          await acceptGuestReturnToken(data.token, data.slotId);
+        }
+      }
+    };
+
+    const announceInterval = window.setInterval(() => {
+      if (roomActiveRef.current && roleRef.current === 'host') {
+        bc.postMessage({
+          type: 'room:announce',
+          roomId: localRoomIdRef.current,
+          roomName: roomNameRef.current,
+          hostName: displayNameRef.current,
+          peerCount: connectionsRef.current.size + 1,
+        });
+      }
+      setLocalTabRooms((prev) => prev.filter((r) => Date.now() - r.updatedAt < 5000));
+    }, 1500);
+
+    return () => {
+      clearInterval(announceInterval);
+      bc.close();
+      broadcastChannelRef.current = null;
+    };
+  }, [acceptGuestReturnToken, createAdditionalInvite, joinWithInviteToken, selfId]);
+
+  const joinLocalTabRoom = useCallback(
+    (targetRoomId: string) => {
+      broadcastChannelRef.current?.postMessage({
+        type: 'local:join-request',
+        targetRoomId,
+        requesterId: selfId,
+      });
+    },
+    [selfId]
+  );
+
+  // Periodic RTT ping/pong and playback heartbeat
+  useEffect(() => {
+    const interval = window.setInterval(() => {
+      connectionsRef.current.forEach((entry) => {
+        if (entry.dc && entry.dc.readyState === 'open') {
+          sendPacket(entry.dc, {
+            type: 'ping',
+            t0: performance.now(),
+            sentAtWall: Date.now(),
+          });
+        }
+      });
+
+      const video = videoRef.current;
+      if (
+        roleRef.current === 'host' &&
+        video &&
+        !video.paused &&
+        !video.srcObject &&
+        mediaRef.current.mode !== 'none'
+      ) {
+        broadcastPacket({
+          type: 'sync:state',
+          isPlaying: true,
+          currentTime: video.currentTime,
+          playbackRate: video.playbackRate,
+          sentAtWall: Date.now(),
+          seq: ++seqRef.current,
+          senderId: selfId,
+          senderName: displayNameRef.current,
+          action: 'heartbeat',
+        });
+      }
+    }, 2500);
+
+    return () => clearInterval(interval);
+  }, [broadcastPacket, selfId, sendPacket, videoRef]);
+
+  // --- VIDEO / VOICE CALL CONTROLS ---
+  const startCall = useCallback(
+    async (withVideo: boolean) => {
+      setCallError(null);
+      if (!navigator.mediaDevices?.getUserMedia) {
+        const msg = 'Camera and microphone access requires HTTPS or localhost in this browser.';
+        setCallError(msg);
+        throw new Error(msg);
+      }
+
+      let stream: MediaStream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+          video: withVideo
+            ? { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 360 }, frameRate: { ideal: 24 } }
+            : false,
+        });
+      } catch (err) {
+        if (withVideo) {
+          // Graceful fallback: try audio-only if camera hardware is missing/busy
+          try {
+            stream = await navigator.mediaDevices.getUserMedia({
+              audio: { echoCancellation: true, noiseSuppression: true },
+              video: false,
+            });
+            withVideo = false;
+          } catch (audioErr) {
+            const msg =
+              audioErr instanceof Error
+                ? audioErr.message
+                : 'Microphone/camera permission denied.';
+            setCallError(msg);
+            throw new Error(msg);
+          }
+        } else {
+          const msg = err instanceof Error ? err.message : 'Microphone permission denied.';
+          setCallError(msg);
+          throw new Error(msg);
+        }
+      }
+
+      // Stop any previous call stream
+      if (localCallStreamRef.current) {
+        localCallStreamRef.current.getTracks().forEach((t) => t.stop());
+      }
+
+      const camEnabled = stream.getVideoTracks().length > 0;
+      const micEnabled = stream.getAudioTracks().length > 0;
+
+      localCallStreamRef.current = stream;
+      setLocalCallStream(stream);
+      isInCallRef.current = true;
+      setIsInCall(true);
+      isCamOnRef.current = camEnabled;
+      setIsCamOn(camEnabled);
+      isMicOnRef.current = micEnabled;
+      setIsMicOn(micEnabled);
+      setFacingMode('user');
+
+      broadcastPacket({
+        type: 'call:state',
+        peerId: selfId,
+        name: displayNameRef.current,
+        color: selfColor,
+        camOn: camEnabled,
+        micOn: micEnabled,
+        active: true,
+        streamId: stream.id,
+      });
+
+      await pushCallStreamToPeers(stream);
+      appendSystemMessage(camEnabled ? 'Joined P2P video call.' : 'Joined P2P voice call.');
+    },
+    [appendSystemMessage, broadcastPacket, pushCallStreamToPeers, selfColor, selfId]
+  );
+
+  const leaveCall = useCallback(async () => {
+    setCallError(null);
+    if (localCallStreamRef.current) {
+      localCallStreamRef.current.getTracks().forEach((t) => t.stop());
+      localCallStreamRef.current = null;
+      setLocalCallStream(null);
+    }
+    isInCallRef.current = false;
+    setIsInCall(false);
+    isCamOnRef.current = false;
+    setIsCamOn(false);
+    isMicOnRef.current = false;
+    setIsMicOn(false);
+
+    broadcastPacket({
+      type: 'call:state',
+      peerId: selfId,
+      name: displayNameRef.current,
+      color: selfColor,
+      camOn: false,
+      micOn: false,
+      active: false,
+    });
+
+    await pushCallStreamToPeers(null);
+    appendSystemMessage('Left P2P call.');
+  }, [appendSystemMessage, broadcastPacket, pushCallStreamToPeers, selfColor, selfId]);
+
+  const toggleMicrophone = useCallback(() => {
+    const stream = localCallStreamRef.current;
+    if (!stream) return;
+    const audioTracks = stream.getAudioTracks();
+    if (audioTracks.length === 0) return;
+    const next = !isMicOnRef.current;
+    audioTracks.forEach((t) => {
+      t.enabled = next;
+    });
+    isMicOnRef.current = next;
+    setIsMicOn(next);
+    broadcastPacket({
+      type: 'call:state',
+      peerId: selfId,
+      name: displayNameRef.current,
+      color: selfColor,
+      camOn: isCamOnRef.current,
+      micOn: next,
+      active: true,
+      streamId: stream.id,
+    });
+  }, [broadcastPacket, selfColor, selfId]);
+
+  const toggleCamera = useCallback(async () => {
+    const stream = localCallStreamRef.current;
+    if (!stream) return;
+    setCallError(null);
+    const videoTracks = stream.getVideoTracks();
+    if (videoTracks.length > 0) {
+      const next = !isCamOnRef.current;
+      videoTracks.forEach((t) => {
+        t.enabled = next;
+      });
+      isCamOnRef.current = next;
+      setIsCamOn(next);
+      broadcastPacket({
+        type: 'call:state',
+        peerId: selfId,
+        name: displayNameRef.current,
+        color: selfColor,
+        camOn: next,
+        micOn: isMicOnRef.current,
+        active: true,
+        streamId: stream.id,
+      });
+    } else {
+      // User started voice-only; upgrade to video by capturing camera track
+      try {
+        const camStream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode, width: { ideal: 640 }, height: { ideal: 360 } },
+        });
+        const newVideoTrack = camStream.getVideoTracks()[0];
+        if (newVideoTrack) {
+          stream.addTrack(newVideoTrack);
+          isCamOnRef.current = true;
+          setIsCamOn(true);
+          broadcastPacket({
+            type: 'call:state',
+            peerId: selfId,
+            name: displayNameRef.current,
+            color: selfColor,
+            camOn: true,
+            micOn: isMicOnRef.current,
+            active: true,
+            streamId: stream.id,
+          });
+          await pushCallStreamToPeers(stream);
+        }
+      } catch (err) {
+        setCallError(err instanceof Error ? err.message : 'Unable to access camera.');
+      }
+    }
+  }, [broadcastPacket, facingMode, pushCallStreamToPeers, selfColor, selfId]);
+
+  const switchCamera = useCallback(async () => {
+    const stream = localCallStreamRef.current;
+    if (!stream || !isCamOnRef.current) return;
+    setCallError(null);
+    const nextMode = facingMode === 'user' ? 'environment' : 'user';
+    try {
+      const newCam = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { exact: nextMode }, width: { ideal: 640 }, height: { ideal: 360 } },
+      });
+      const newTrack = newCam.getVideoTracks()[0];
+      if (!newTrack) return;
+
+      const oldTracks = stream.getVideoTracks();
+      oldTracks.forEach((t) => {
+        stream.removeTrack(t);
+        t.stop();
+      });
+      stream.addTrack(newTrack);
+
+      // Replace track directly on all active RTCRtpSenders with zero renegotiation
+      connectionsRef.current.forEach((entry) => {
+        entry.callSenders.forEach((sender) => {
+          if (sender.track?.kind === 'video') {
+            void sender.replaceTrack(newTrack);
+          }
+        });
+      });
+
+      setFacingMode(nextMode);
+      // Force React to refresh preview stream reference
+      setLocalCallStream(new MediaStream(stream.getTracks()));
+    } catch {
+      setCallError('Only one camera was detected on this device.');
+    }
+  }, [facingMode]);
+
+  // Emit local video state change to peers
+  const emitVideoSync = useCallback(
+    (
+      action: 'play' | 'pause' | 'seek' | 'rate',
+      overrideState?: { isPlaying: boolean; currentTime: number; playbackRate: number }
+    ) => {
+      if (performance.now() < remoteSyncGuardUntilRef.current) return;
+      if (roleRef.current === 'guest' && controlPolicyRef.current === 'host-only') return;
+
+      const video = videoRef.current;
+      const isPlaying = overrideState ? overrideState.isPlaying : Boolean(video && !video.paused);
+      const currentTime = overrideState ? overrideState.currentTime : video?.currentTime || 0;
+      const playbackRate = overrideState ? overrideState.playbackRate : video?.playbackRate || 1;
+
+      if (!overrideState && !video) return;
+
+      broadcastPacket({
+        type: 'sync:state',
+        isPlaying,
+        currentTime,
+        playbackRate,
+        sentAtWall: Date.now(),
+        seq: ++seqRef.current,
+        senderId: selfId,
+        senderName: displayNameRef.current,
+        action,
+      });
+
+      appendSyncLog(
+        displayNameRef.current,
+        action,
+        video?.srcObject ? 'Live broadcast sync' : `t=${currentTime.toFixed(1)}s`
+      );
+    },
+    [appendSyncLog, broadcastPacket, selfId, videoRef]
+  );
+
+  // Stop active local MediaStream or demo reel
+  const stopLocalBroadcast = useCallback(async () => {
+    if (demoReelRef.current) {
+      demoReelRef.current.stop();
+      demoReelRef.current = null;
+    }
+    if (localBroadcastStreamRef.current) {
+      localBroadcastStreamRef.current.getTracks().forEach((t) => t.stop());
+      setLocalBroadcastStream(null);
+      localBroadcastStreamRef.current = null;
+      await pushBroadcastStreamToPeers(null);
+    }
+  }, [pushBroadcastStreamToPeers]);
+
+  const loadVideoUrl = useCallback(
+    async (url: string, title?: string) => {
+      await stopLocalBroadcast();
+      setRemoteMediaStream(null);
+      const trimmed = url.trim();
+      const ytId = extractYouTubeVideoId(trimmed);
+
+      const nextMedia: MediaDescriptor = ytId
+        ? {
+            mode: 'youtube',
+            title: title?.trim() || `YouTube Video (${ytId})`,
+            url: ytId,
+            isBroadcastingStream: false,
+          }
+        : {
+            mode: 'url',
+            title: title?.trim() || trimmed.split('/').pop() || 'Shared Video Stream',
+            url: trimmed,
+            isBroadcastingStream: false,
+          };
+
+      setMedia(nextMedia);
+      broadcastPacket({
+        type: 'media:announce',
+        media: nextMedia,
+        senderName: displayNameRef.current,
+      });
+      appendSystemMessage(`Loaded "${nextMedia.title}".`);
+    },
+    [appendSystemMessage, broadcastPacket, stopLocalBroadcast]
+  );
+
+  const loadLocalFile = useCallback(
+    async (file: File, broadcastOverWebRTC = false) => {
+      await stopLocalBroadcast();
+      setRemoteMediaStream(null);
+      const objectUrl = URL.createObjectURL(file);
+      const nextMedia: MediaDescriptor = {
+        mode: 'local-file',
+        title: file.name,
+        url: objectUrl,
+        isBroadcastingStream: broadcastOverWebRTC,
+      };
+      setMedia(nextMedia);
+      broadcastPacket({
+        type: 'media:announce',
+        media: {
+          mode: broadcastOverWebRTC ? 'remote-stream' : 'local-file',
+          title: file.name,
+          isBroadcastingStream: broadcastOverWebRTC,
+        },
+        senderName: displayNameRef.current,
+      });
+      appendSystemMessage(
+        broadcastOverWebRTC
+          ? `Broadcasting "${file.name}" directly to peers over WebRTC.`
+          : `Loaded local file "${file.name}". Peers can load the same file to sync timestamps.`
+      );
+    },
+    [appendSystemMessage, broadcastPacket, stopLocalBroadcast]
+  );
+
+  const broadcastCurrentVideoElement = useCallback(async () => {
+    const video = videoRef.current as (HTMLVideoElement & {
+      captureStream?: () => MediaStream;
+      mozCaptureStream?: () => MediaStream;
+    }) | null;
+    if (!video) return;
+
+    const captureFn = video.captureStream || video.mozCaptureStream;
+    if (!captureFn) {
+      throw new Error('This browser does not support HTMLVideoElement.captureStream(). Use Screen Share or URL sync.');
+    }
+
+    const stream = captureFn.call(video);
+    setLocalBroadcastStream(stream);
+    localBroadcastStreamRef.current = stream;
+
+    const nextMedia: MediaDescriptor = {
+      ...mediaRef.current,
+      isBroadcastingStream: true,
+      streamId: stream.id,
+    };
+    setMedia(nextMedia);
+    broadcastPacket({
+      type: 'media:announce',
+      media: nextMedia,
+      senderName: displayNameRef.current,
+    });
+    await pushBroadcastStreamToPeers(stream);
+    appendSystemMessage('Now streaming local video frames directly over WebRTC.');
+  }, [appendSystemMessage, broadcastPacket, pushBroadcastStreamToPeers, videoRef]);
+
+  const startScreenShare = useCallback(async () => {
+    if (!navigator.mediaDevices?.getDisplayMedia) {
+      throw new Error('Screen sharing is not supported in this browser.');
+    }
+    await stopLocalBroadcast();
+    setRemoteMediaStream(null);
+    const stream = await navigator.mediaDevices.getDisplayMedia({
+      video: { frameRate: { ideal: 30, max: 60 } },
+      audio: true,
+    });
+
+    const videoTrack = stream.getVideoTracks()[0];
+    if (videoTrack) {
+      videoTrack.onended = () => {
+        void stopLocalBroadcast();
+      };
+    }
+
+    setLocalBroadcastStream(stream);
+    localBroadcastStreamRef.current = stream;
+    const nextMedia: MediaDescriptor = {
+      mode: 'screen-share',
+      title: `${displayNameRef.current}'s Screen Share`,
+      isBroadcastingStream: true,
+      streamId: stream.id,
+    };
+    setMedia(nextMedia);
+    broadcastPacket({
+      type: 'media:announce',
+      media: nextMedia,
+      senderName: displayNameRef.current,
+    });
+    await pushBroadcastStreamToPeers(stream);
+    appendSystemMessage('Started P2P WebRTC screen broadcast.');
+  }, [appendSystemMessage, broadcastPacket, pushBroadcastStreamToPeers, stopLocalBroadcast]);
+
+  const startDemoReel = useCallback(async () => {
+    await stopLocalBroadcast();
+    setRemoteMediaStream(null);
+    const handle = createDemoReelStream();
+    demoReelRef.current = handle;
+    setLocalBroadcastStream(handle.stream);
+    localBroadcastStreamRef.current = handle.stream;
+    const nextMedia: MediaDescriptor = {
+      mode: 'demo-reel',
+      title: 'Teleparty Calibration Reel (Offline WebRTC Stream)',
+      isBroadcastingStream: true,
+      streamId: handle.stream.id,
+    };
+    setMedia(nextMedia);
+    broadcastPacket({
+      type: 'media:announce',
+      media: nextMedia,
+      senderName: displayNameRef.current,
+    });
+    await pushBroadcastStreamToPeers(handle.stream);
+    appendSystemMessage('Started built-in procedural cinema calibration reel.');
+  }, [appendSystemMessage, broadcastPacket, pushBroadcastStreamToPeers, stopLocalBroadcast]);
+
+  const sendChatMessage = useCallback(
+    (text: string) => {
+      const trimmed = text.trim();
+      if (!trimmed) return;
+      const msg: ChatMessage = {
+        id: randomId('msg'),
+        senderId: selfId,
+        senderName: displayNameRef.current,
+        senderColor: selfColor,
+        text: trimmed,
+        timestamp: Date.now(),
+      };
+      setMessages((prev) => [...prev, msg]);
+      broadcastPacket({ type: 'chat:msg', message: msg });
+    },
+    [broadcastPacket, selfColor, selfId]
+  );
+
+  const sendTyping = useCallback(
+    (isTyping: boolean) => {
+      broadcastPacket({
+        type: 'chat:typing',
+        senderId: selfId,
+        senderName: displayNameRef.current,
+        isTyping,
+      });
+    },
+    [broadcastPacket, selfId]
+  );
+
+  const sendReaction = useCallback(
+    (emoji: string) => {
+      const reaction: ReactionBurst = {
+        id: randomId('react'),
+        emoji,
+        senderName: displayNameRef.current,
+        xPercent: 12 + Math.random() * 76,
+        createdAt: Date.now(),
+      };
+      setReactions((prev) => [...prev.slice(-18), reaction]);
+      broadcastPacket({ type: 'reaction:burst', reaction });
+    },
+    [broadcastPacket]
+  );
+
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      const now = Date.now();
+      setReactions((prev) => prev.filter((r) => now - r.createdAt < 2600));
+    }, 800);
+    return () => clearInterval(timer);
+  }, []);
+
+  const updateControlPolicy = useCallback(
+    (policy: ControlPolicy) => {
+      if (roleRef.current !== 'host') return;
+      setControlPolicy(policy);
+      controlPolicyRef.current = policy;
+      broadcastPacket({ type: 'policy:update', controlPolicy: policy });
+      appendSystemMessage(
+        policy === 'host-only'
+          ? 'Playback controls set to Host-only.'
+          : 'Playback controls opened to everyone.'
+      );
+    },
+    [appendSystemMessage, broadcastPacket]
+  );
+
+  const disconnectParty = useCallback(async () => {
+    await leaveCall();
+    await stopLocalBroadcast();
+    connectionsRef.current.forEach((c) => c.pc.close());
+    connectionsRef.current.clear();
+    remoteCallMapRef.current.clear();
+    flushRemoteCallParticipants();
+    setInviteSlots([]);
+    setGuestReturnToken('');
+    setGuestConnectionState('idle');
+    setRemoteMediaStream(null);
+    setRoomActive(false);
+    setPeers([]);
+    setMedia({ mode: 'none', title: 'No media loaded', isBroadcastingStream: false });
+    appendSystemMessage('Left watch party.');
+  }, [appendSystemMessage, flushRemoteCallParticipants, leaveCall, stopLocalBroadcast]);
+
+  useEffect(() => {
+    return () => {
+      if (demoReelRef.current) {
+        demoReelRef.current.stop();
+      }
+      if (localCallStreamRef.current) {
+        localCallStreamRef.current.getTracks().forEach((t) => t.stop());
+      }
+      connectionsRef.current.forEach((c) => c.pc.close());
+      connectionsRef.current.clear();
+    };
+  }, []);
+
+  const canControlPlayback = role === 'host' || controlPolicy === 'everyone';
+
+  return {
+    selfId,
+    selfColor,
+    displayName,
+    setDisplayName,
+    role,
+    roomName,
+    setRoomName,
+    roomActive,
+    controlPolicy,
+    updateControlPolicy,
+    canControlPlayback,
+    peers,
+    inviteSlots,
+    guestReturnToken,
+    guestConnectionState,
+    localTabRooms,
+    media,
+    remoteMediaStream,
+    localBroadcastStream,
+    localCallStream,
+    isInCall,
+    isCamOn,
+    isMicOn,
+    remoteCallParticipants,
+    callError,
+    startCall,
+    leaveCall,
+    toggleCamera,
+    toggleMicrophone,
+    switchCamera,
+    messages,
+    typingPeers,
+    reactions,
+    syncLogs,
+    lastDriftMs,
+    remoteSyncCommand,
+    createPartyRoom,
+    createAdditionalInvite,
+    acceptGuestReturnToken,
+    joinWithInviteToken,
+    joinLocalTabRoom,
+    emitVideoSync,
+    loadVideoUrl,
+    loadLocalFile,
+    broadcastCurrentVideoElement,
+    startScreenShare,
+    startDemoReel,
+    stopLocalBroadcast,
+    sendChatMessage,
+    sendTyping,
+    sendReaction,
+    disconnectParty,
+  };
+}

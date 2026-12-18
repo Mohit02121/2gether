@@ -1,0 +1,73 @@
+import React from 'react';
+
+interface HeaderProps {
+  onOpenConnect: () => void;
+  onOpenMediaModal: () => void;
+  onOpenSpecsDeploy: () => void;
+  onFocusRoom: () => void;
+  connectedPeerCount: number;
+  roomActive: boolean;
+}
+
+export const Header: React.FC<HeaderProps> = ({
+  onOpenConnect,
+  onOpenMediaModal,
+  onOpenSpecsDeploy,
+  onFocusRoom,
+  connectedPeerCount,
+  roomActive,
+}) => {
+  return (
+    <header className="sticky top-0 z-30 h-14 border-b border-white/[0.08] bg-[#0B0C0E]/95 backdrop-blur-md">
+      <div className="mx-auto flex h-full max-w-[1440px] items-center justify-between gap-8 px-4 sm:px-6">
+        {/* Zone 1: Single-element brand wordmark */}
+        <a
+          href="#top"
+          onClick={(e) => {
+            e.preventDefault();
+            onFocusRoom();
+          }}
+          className="font-display text-lg font-bold tracking-tight text-[#F4F4F5] whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E5A93B] rounded"
+        >
+          Teleparty Plus
+        </a>
+
+        {/* Zone 2: Concise single-line navigation links */}
+        <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-[#9CA3AF]">
+          <button
+            type="button"
+            onClick={onFocusRoom}
+            className="hover:text-[#F4F4F5] transition-colors whitespace-nowrap shrink-0 cursor-pointer py-1"
+          >
+            Screening Room
+          </button>
+          <button
+            type="button"
+            onClick={onOpenMediaModal}
+            className="hover:text-[#F4F4F5] transition-colors whitespace-nowrap shrink-0 cursor-pointer py-1"
+          >
+            Media Sources
+          </button>
+          <button
+            type="button"
+            onClick={onOpenSpecsDeploy}
+            className="hover:text-[#F4F4F5] transition-colors whitespace-nowrap shrink-0 cursor-pointer py-1"
+          >
+            Requirements &amp; Deploy
+          </button>
+        </nav>
+
+        {/* Zone 3: Single primary CTA button */}
+        <div className="flex items-center gap-3 shrink-0">
+          <button
+            type="button"
+            onClick={onOpenConnect}
+            className="inline-flex items-center justify-center rounded-lg bg-[#E5A93B] px-4 py-2 text-xs sm:text-sm font-semibold text-[#0B0C0E] hover:bg-[#ebb754] active:scale-[0.99] transition-all whitespace-nowrap shrink-0 cursor-pointer min-h-[40px]"
+          >
+            {roomActive ? `Party Peers (${connectedPeerCount})` : 'Start / Join Party'}
+          </button>
+        </div>
+      </div>
+    </header>
+  );
+};
