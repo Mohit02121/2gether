@@ -6,6 +6,7 @@ export type MediaMode =
   | 'none'
   | 'url'
   | 'youtube'
+  | 'netflix'
   | 'local-file'
   | 'screen-share'
   | 'demo-reel'

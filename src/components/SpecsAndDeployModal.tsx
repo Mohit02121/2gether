@@ -145,7 +145,7 @@ export const SpecsAndDeployModal: React.FC<SpecsAndDeployModalProps> = ({ isOpen
                     <strong className="text-[#F4F4F5]">iOS &amp; Android Inline Playback:</strong> Uses <code className="font-mono">playsInline</code> + <code className="font-mono">webkit-playsinline</code> and automatic muted fallback with a one-tap unmute control when mobile browsers restrict unmuted remote play.
                   </li>
                   <li>
-                    <strong className="text-[#F4F4F5]">4 Media Modes:</strong> Direct MP4/WebM URLs, local video files (with optional <code className="font-mono">captureStream()</code> P2P broadcast on supported browsers), desktop Screen/Tab Share (<code className="font-mono">getDisplayMedia</code>) with automatic DataChannel renegotiation, and an offline procedural calibration reel.
+                    <strong className="text-[#F4F4F5]">5 Media Modes:</strong> Direct MP4/WebM URLs, YouTube embeds, Netflix Watch Party (via bundled zero-server Chrome/Edge Sync Bridge extension or Screen Share), local video files, and an offline procedural calibration reel.
                   </li>
                 </ul>
               </section>
@@ -171,9 +171,15 @@ export const SpecsAndDeployModal: React.FC<SpecsAndDeployModalProps> = ({ isOpen
                 },
                 {
                   id: 'nginx',
-                  title: '3. Self-Host Anywhere (Static Server)',
+                  title: '3. Self-Host Locally (Static Server)',
                   cmd: 'npx serve dist -s -l 3000',
-                  note: 'Serves the SPA cleanly from any laptop, VPS, Raspberry Pi, or Docker Nginx container.',
+                  note: 'Serves the SPA locally. Note: phone browsers block Camera/Mic on plain http://192.168.x.x IPs—use Step 4 for instant HTTPS.',
+                },
+                {
+                  id: 'tunnel',
+                  title: '4. Instant HTTPS for Phones & Distant Friends',
+                  cmd: 'cloudflared tunnel --url http://localhost:3000',
+                  note: 'Gives an instant https://...trycloudflare.com link that unlocks Camera/Mic video calling, Screen Share, and 1-click Copy anywhere in the world.',
                 },
               ].map((item) => (
                 <div

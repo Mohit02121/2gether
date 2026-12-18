@@ -1,0 +1,28 @@
+{
+  "manifest_version": 3,
+  "name": "Teleparty Plus - Netflix Sync Bridge",
+  "version": "1.0.0",
+  "description": "Synchronizes Play, Pause, Seek, and Speed between your Netflix tab and Teleparty Plus P2P rooms without any central server.",
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://www.netflix.com/*"],
+      "js": ["content-netflix-isolated.js"],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": ["https://www.netflix.com/*"],
+      "js": ["content-netflix-main.js"],
+      "world": "MAIN",
+      "run_at": "document_idle"
+    },
+    {
+      "matches": ["<all_urls>"],
+      "exclude_matches": ["https://www.netflix.com/*"],
+      "js": ["content-teleparty.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}

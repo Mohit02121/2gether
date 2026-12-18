@@ -22,6 +22,10 @@ A **zero-server, peer-to-peer (P2P) WebRTC watch party** web application with re
 - **Control Policies:** Host can switch between **Everyone** (shared remote) and **Host Only** playback control.
 
 ### 1.3 Cross-Platform Media Modes
+- **YouTube URL:** Paste any YouTube link (`youtube.com/watch`, `youtu.be/`, `shorts/`, `live/`) to play and sync play, pause, seek, and speed via the official iframe player API.
+- **Netflix Watch Party:** Paste any Netflix watch/title link (`netflix.com/watch/...` or choose **Netflix Party**). Because Netflix blocks `<iframe>` embedding via DRM/`X-Frame-Options`, sync using either:
+  1. **Included Serverless Netflix Sync Bridge Extension** (click **Download Extension (.zip)** inside the app, unzip, and **Load unpacked** in `chrome://extensions` — syncs play, pause, seek, and speed between everyone's real `netflix.com` tabs in full quality over WebRTC), or
+  2. **Broadcast Netflix Tab** (Host turns off browser Graphics/Hardware Acceleration and shares the Netflix tab + audio so mobile guests can watch without any extension).
 - **Direct Video URL:** Load any CORS-enabled `.mp4` or `.webm` stream URL (automatically announced to peers).
 - **Local Video File:** Select a video from phone or laptop storage (`<input type="file" accept="video/*">`); peers can either sync timestamps on matching local files or, on browsers supporting `captureStream()`, the host can stream the video directly over WebRTC.
 - **Screen / Tab Broadcast (`getDisplayMedia`):** Desktop hosts can share a browser tab or window with audio; active peer connections renegotiate automatically over the open `RTCDataChannel`.
@@ -92,3 +96,9 @@ This produces the static website inside `dist/`.
   ```bash
   npx serve dist -s -l 3000
   ```
+- **Instant HTTPS for Phones, Camera/Mic Calls & Distant Friends:**
+  Browsers block Camera/Mic (`getUserMedia`) and Screen Share on plain HTTP LAN IPs like `http://192.168.1.3:3000`. Run Cloudflare Tunnel alongside `npx serve`:
+  ```bash
+  cloudflared tunnel --url http://localhost:3000
+  ```
+  Share the generated `https://...trycloudflare.com` URL so Camera/Mic video calls, Screen Share, and 1-click Copy work on all devices anywhere in the world.

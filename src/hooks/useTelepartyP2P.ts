@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { decodeSignalToken, encodeSignalToken } from '../lib/compression';
 import { createDemoReelStream, DemoReelHandle } from '../lib/demoReel';
+import { extractNetflixWatchInfo } from '../lib/netflix';
 import { extractYouTubeVideoId } from '../lib/youtube';
 import {
   CallParticipant,
@@ -471,7 +472,7 @@ export function useTelepartyP2P(videoRef: React.RefObject<HTMLVideoElement | nul
         playbackRate: packet.playbackRate,
       };
 
-      if (mediaRef.current.mode === 'youtube') {
+      if (mediaRef.current.mode === 'youtube' || mediaRef.current.mode === 'netflix') {
         setRemoteSyncCommand({
           isPlaying: packet.isPlaying,
           currentTime: targetTime,
@@ -480,7 +481,8 @@ export function useTelepartyP2P(videoRef: React.RefObject<HTMLVideoElement | nul
           nonce: Date.now() + Math.random(),
         });
         if (packet.action !== 'heartbeat') {
-          appendSyncLog(packet.senderName, packet.action, `YouTube t=${targetTime.toFixed(1)}s`);
+          const label = mediaRef.current.mode === 'netflix' ? 'Netflix' : 'YouTube';
+          appendSyncLog(packet.senderName, packet.action, `${label} t=${targetTime.toFixed(1)}s`);
         }
         return;
       }
@@ -1486,12 +1488,17 @@ export function useTelepartyP2P(videoRef: React.RefObject<HTMLVideoElement | nul
     return () => clearInterval(interval);
   }, [broadcastPacket, selfId, sendPacket, videoRef]);
 
+  const clearCallError = useCallback(() => setCallError(null), []);
+
   // --- VIDEO / VOICE CALL CONTROLS ---
   const startCall = useCallback(
     async (withVideo: boolean) => {
       setCallError(null);
       if (!navigator.mediaDevices?.getUserMedia) {
-        const msg = 'Camera and microphone access requires HTTPS or localhost in this browser.';
+        const isPlainHttp = typeof window !== 'undefined' && !window.isSecureContext;
+        const msg = isPlainHttp
+          ? `Camera & microphone require HTTPS (currently opened on ${window.location.origin}). Movie playback & chat still work over HTTP, or run "cloudflared tunnel --url http://localhost:3000" for instant HTTPS on all devices.`
+          : 'Camera and microphone access is unavailable in this browser.';
         setCallError(msg);
         throw new Error(msg);
       }
@@ -1775,6 +1782,7 @@ export function useTelepartyP2P(videoRef: React.RefObject<HTMLVideoElement | nul
       setRemoteMediaStream(null);
       const trimmed = url.trim();
       const ytId = extractYouTubeVideoId(trimmed);
+      const netflixInfo = ytId ? null : extractNetflixWatchInfo(trimmed);
 
       const nextMedia: MediaDescriptor = ytId
         ? {
@@ -1783,12 +1791,21 @@ export function useTelepartyP2P(videoRef: React.RefObject<HTMLVideoElement | nul
             url: ytId,
             isBroadcastingStream: false,
           }
-        : {
-            mode: 'url',
-            title: title?.trim() || trimmed.split('/').pop() || 'Shared Video Stream',
-            url: trimmed,
-            isBroadcastingStream: false,
-          };
+        : netflixInfo
+          ? {
+              mode: 'netflix',
+              title:
+                title?.trim() ||
+                (netflixInfo.id === 'home' ? 'Netflix Watch Party' : `Netflix Title #${netflixInfo.id}`),
+              url: netflixInfo.url,
+              isBroadcastingStream: false,
+            }
+          : {
+              mode: 'url',
+              title: title?.trim() || trimmed.split('/').pop() || 'Shared Video Stream',
+              url: trimmed,
+              isBroadcastingStream: false,
+            };
 
       setMedia(nextMedia);
       broadcastPacket({
@@ -2047,6 +2064,7 @@ export function useTelepartyP2P(videoRef: React.RefObject<HTMLVideoElement | nul
     isMicOn,
     remoteCallParticipants,
     callError,
+    clearCallError,
     iceDiagnostic,
     turnConfig,
     updateTurnConfig,

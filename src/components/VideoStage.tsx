@@ -1,5 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  Check,
+  Copy,
+  Download,
+  ExternalLink,
   Film,
   FolderOpen,
   Link2,
@@ -12,10 +16,13 @@ import {
   Radio,
   RotateCcw,
   RotateCw,
+  Tv,
   Video,
   Volume2,
   VolumeX,
+  X,
 } from 'lucide-react';
+import { downloadNetflixExtensionZip } from '../lib/netflixExtensionZip';
 import { MediaDescriptor, PeerRole, ReactionBurst } from '../types/teleparty';
 
 interface VideoStageProps {
@@ -48,6 +55,8 @@ interface VideoStageProps {
   showMediaChooser: boolean;
   setShowMediaChooser: (open: boolean) => void;
   isInCall: boolean;
+  callError?: string | null;
+  onDismissCallError?: () => void;
   onToggleVideoCallQuick: () => void;
 }
 
@@ -97,6 +106,8 @@ export const VideoStage: React.FC<VideoStageProps> = ({
   showMediaChooser,
   setShowMediaChooser,
   isInCall,
+  callError,
+  onDismissCallError,
   onToggleVideoCallQuick,
 }) => {
   const stageContainerRef = useRef<HTMLDivElement>(null);
@@ -118,10 +129,14 @@ export const VideoStage: React.FC<VideoStageProps> = ({
   const [urlInput, setUrlInput] = useState('');
   const [mediaError, setMediaError] = useState<string | null>(null);
   const [needsUnmuteTap, setNeedsUnmuteTap] = useState(false);
+  const [netflixExtConnected, setNetflixExtConnected] = useState(false);
+  const [netflixTabOpen, setNetflixTabOpen] = useState(false);
+  const [copiedHttpsCmd, setCopiedHttpsCmd] = useState(false);
 
   const activeStream = remoteMediaStream || localBroadcastStream;
   const isLiveStream = Boolean(activeStream);
   const isYouTube = media.mode === 'youtube' && Boolean(media.url);
+  const isNetflix = media.mode === 'netflix';
 
   useEffect(() => {
     currentTimeRef.current = currentTime;
@@ -151,21 +166,117 @@ export const VideoStage: React.FC<VideoStageProps> = ({
     win.postMessage(JSON.stringify({ event: 'command', func, args }), '*');
   };
 
-  // Apply remote sync commands to YouTube iframe when in YouTube mode
+  const sendNetflixCommand = (command: {
+    action?: string;
+    isPlaying?: boolean;
+    currentTime?: number;
+    playbackRate?: number;
+  }) => {
+    window.postMessage(
+      {
+        channel: 'tp-plus-bridge',
+        dir: 'app-to-ext',
+        type: 'SYNC_CMD',
+        command,
+      },
+      '*'
+    );
+  };
+
+  // Mark document for Netflix Sync Bridge extension & listen to extension events
   useEffect(() => {
-    if (!isYouTube || !remoteSyncCommand) return;
-    lastRemoteYouTubeAtRef.current = performance.now();
-    sendYouTubeCommand('seekTo', [remoteSyncCommand.currentTime, true]);
-    if (remoteSyncCommand.isPlaying) {
-      lastYouTubeStateRef.current = 1;
-      sendYouTubeCommand('playVideo');
-      setIsPlaying(true);
-    } else {
-      lastYouTubeStateRef.current = 2;
-      sendYouTubeCommand('pauseVideo');
-      setIsPlaying(false);
+    document.documentElement.dataset.telepartyPlus = '1';
+
+    const pingExtension = () => {
+      window.postMessage({ channel: 'tp-plus-bridge', dir: 'app-to-ext', type: 'PING' }, '*');
+    };
+
+    const onBridgeMessage = (ev: MessageEvent) => {
+      if (ev.source !== window || !ev.data || ev.data.channel !== 'tp-plus-bridge') return;
+      if (ev.data.dir !== 'ext-to-app') return;
+
+      if (ev.data.type === 'BRIDGE_STATUS' && ev.data.status) {
+        setNetflixExtConnected(true);
+        setNetflixTabOpen(Boolean(ev.data.status.netflixOpen));
+      }
+
+      if (ev.data.type === 'NETFLIX_EVENT' && ev.data.event) {
+        setNetflixExtConnected(true);
+        setNetflixTabOpen(true);
+        const evt = ev.data.event as {
+          action?: 'play' | 'pause' | 'seek' | 'rate' | 'tick';
+          isPlaying?: boolean;
+          currentTime?: number;
+          duration?: number;
+          playbackRate?: number;
+        };
+        if (typeof evt.currentTime === 'number' && Number.isFinite(evt.currentTime)) {
+          setCurrentTime(evt.currentTime);
+        }
+        if (typeof evt.duration === 'number' && evt.duration > 0) {
+          setDuration(evt.duration);
+        }
+        if (typeof evt.isPlaying === 'boolean') {
+          setIsPlaying(evt.isPlaying);
+        }
+        if (typeof evt.playbackRate === 'number') {
+          setPlaybackRate(evt.playbackRate);
+        }
+
+        if (
+          isNetflix &&
+          canControlPlayback &&
+          evt.action &&
+          evt.action !== 'tick' &&
+          typeof evt.isPlaying === 'boolean' &&
+          typeof evt.currentTime === 'number'
+        ) {
+          onEmitSync(evt.action, {
+            isPlaying: evt.isPlaying,
+            currentTime: evt.currentTime,
+            playbackRate: evt.playbackRate || playbackRateRef.current,
+          });
+        }
+      }
+    };
+
+    window.addEventListener('message', onBridgeMessage);
+    pingExtension();
+    const pingTimer = window.setInterval(pingExtension, isNetflix ? 2000 : 6000);
+
+    return () => {
+      window.removeEventListener('message', onBridgeMessage);
+      window.clearInterval(pingTimer);
+    };
+  }, [canControlPlayback, isNetflix, onEmitSync]);
+
+  // Apply remote sync commands to YouTube iframe or Netflix Bridge Extension
+  useEffect(() => {
+    if (!remoteSyncCommand) return;
+    if (isYouTube) {
+      lastRemoteYouTubeAtRef.current = performance.now();
+      sendYouTubeCommand('seekTo', [remoteSyncCommand.currentTime, true]);
+      if (remoteSyncCommand.isPlaying) {
+        lastYouTubeStateRef.current = 1;
+        sendYouTubeCommand('playVideo');
+        setIsPlaying(true);
+      } else {
+        lastYouTubeStateRef.current = 2;
+        sendYouTubeCommand('pauseVideo');
+        setIsPlaying(false);
+      }
+    } else if (isNetflix) {
+      sendNetflixCommand({
+        action: remoteSyncCommand.action,
+        isPlaying: remoteSyncCommand.isPlaying,
+        currentTime: remoteSyncCommand.currentTime,
+        playbackRate: remoteSyncCommand.playbackRate,
+      });
+      setCurrentTime(remoteSyncCommand.currentTime);
+      setIsPlaying(remoteSyncCommand.isPlaying);
+      setPlaybackRate(remoteSyncCommand.playbackRate);
     }
-  }, [isYouTube, remoteSyncCommand]);
+  }, [isNetflix, isYouTube, remoteSyncCommand]);
 
   // Listen to YouTube iframe postMessage state/time updates and emit sync on user clicks inside iframe
   useEffect(() => {
@@ -222,7 +333,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
 
     setMediaError(null);
 
-    if (isYouTube) {
+    if (isYouTube || isNetflix) {
       video.pause();
       video.srcObject = null;
       video.removeAttribute('src');
@@ -284,7 +395,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
       setIsBuffering(false);
       setIsPlaying(false);
     }
-  }, [activeStream, isYouTube, localBroadcastStream, media.mode, media.url, remoteMediaStream, role, videoRef]);
+  }, [activeStream, isNetflix, isYouTube, localBroadcastStream, media.mode, media.url, remoteMediaStream, role, videoRef]);
 
   // Sync local UI state AND emit P2P sync on all native <video> play/pause/seeked events
   useEffect(() => {
@@ -393,6 +504,22 @@ export const VideoStage: React.FC<VideoStageProps> = ({
       }
       return;
     }
+    if (isNetflix) {
+      const nextPlaying = !isPlaying;
+      sendNetflixCommand({
+        action: nextPlaying ? 'play' : 'pause',
+        isPlaying: nextPlaying,
+        currentTime,
+        playbackRate,
+      });
+      setIsPlaying(nextPlaying);
+      onEmitSync(nextPlaying ? 'play' : 'pause', {
+        isPlaying: nextPlaying,
+        currentTime,
+        playbackRate,
+      });
+      return;
+    }
     const video = videoRef.current;
     if (!video) return;
     if (video.paused) {
@@ -416,6 +543,17 @@ export const VideoStage: React.FC<VideoStageProps> = ({
       onEmitSync('seek', { isPlaying, currentTime: nextTime, playbackRate });
       return;
     }
+    if (isNetflix) {
+      sendNetflixCommand({
+        action: 'seek',
+        isPlaying,
+        currentTime: nextTime,
+        playbackRate,
+      });
+      setCurrentTime(nextTime);
+      onEmitSync('seek', { isPlaying, currentTime: nextTime, playbackRate });
+      return;
+    }
     const video = videoRef.current;
     if (!video) return;
     video.currentTime = nextTime;
@@ -424,7 +562,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
 
   const handleSkip = (deltaSec: number) => {
     if (!canControlPlayback || isLiveStream) return;
-    const baseTime = isYouTube ? currentTime : videoRef.current?.currentTime || 0;
+    const baseTime = isYouTube || isNetflix ? currentTime : videoRef.current?.currentTime || 0;
     const maxTime = duration || baseTime + Math.abs(deltaSec);
     const clamped = Math.max(0, Math.min(maxTime, baseTime + deltaSec));
     handleSeek(clamped);
@@ -436,6 +574,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
       setIsMuted(!isMuted);
       return;
     }
+    if (isNetflix) return;
     const video = videoRef.current;
     if (!video) return;
     video.muted = !video.muted;
@@ -452,6 +591,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
       setIsMuted(val === 0);
       return;
     }
+    if (isNetflix) return;
     const video = videoRef.current;
     if (!video) return;
     video.volume = val;
@@ -466,6 +606,17 @@ export const VideoStage: React.FC<VideoStageProps> = ({
     if (!canControlPlayback || isLiveStream) return;
     if (isYouTube) {
       sendYouTubeCommand('setPlaybackRate', [rate]);
+      setPlaybackRate(rate);
+      onEmitSync('rate', { isPlaying, currentTime, playbackRate: rate });
+      return;
+    }
+    if (isNetflix) {
+      sendNetflixCommand({
+        action: 'rate',
+        isPlaying,
+        currentTime,
+        playbackRate: rate,
+      });
       setPlaybackRate(rate);
       onEmitSync('rate', { isPlaying, currentTime, playbackRate: rate });
       return;
@@ -597,6 +748,112 @@ export const VideoStage: React.FC<VideoStageProps> = ({
             }}
             className="h-full w-full border-0"
           />
+        ) : isNetflix ? (
+          <div className="flex h-full w-full flex-col justify-between overflow-y-auto bg-[#090A0D] p-4 sm:p-7">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.08] pb-3">
+              <div className="flex items-center gap-2.5">
+                <Tv className="h-5 w-5 text-[#E50914]" />
+                <div>
+                  <h3 className="font-display text-base sm:text-lg font-bold text-[#F4F4F5]">
+                    {media.title}
+                  </h3>
+                  <p className="text-xs text-[#9CA3AF]">
+                    Netflix DRM blocks iframe embeds in browsers—sync using the Extension Bridge or Stream Tab.
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-3 text-xs font-mono">
+                <span className={netflixExtConnected ? 'text-[#34D399]' : 'text-[#E5A93B]'}>
+                  {netflixExtConnected ? 'Extension Ready' : 'Extension Not Installed'}
+                </span>
+                {netflixExtConnected && (
+                  <span className={netflixTabOpen ? 'text-[#34D399]' : 'text-[#9CA3AF]'}>
+                    · {netflixTabOpen ? 'Netflix Tab Linked' : 'Open Netflix Tab'}
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <div className="my-4 grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+              {/* Option A: Serverless Chrome/Edge Extension Bridge */}
+              <div className="rounded-lg border border-white/[0.1] bg-[#131519] p-4 flex flex-col justify-between gap-3">
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-sm font-semibold text-[#F4F4F5]">
+                      1. Netflix Tab Sync (Best Quality)
+                    </span>
+                    <span className="text-[11px] font-mono text-[#E5A93B]">4K · Zero Lag</span>
+                  </div>
+                  <p className="text-xs text-[#9CA3AF] leading-relaxed">
+                    {netflixExtConnected
+                      ? 'Bridge active! Open your Netflix video tab and press Play, Pause, or Seek in either tab to sync with everyone.'
+                      : 'Click Download Extension (.zip), unzip it, open chrome://extensions → turn ON Developer Mode → Load unpacked and pick the unzipped teleparty-netflix-bridge folder (or netflix-extension/ in the repo).'}
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <a
+                    href={media.url || 'https://www.netflix.com'}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#E5A93B] px-3.5 py-2 text-xs font-semibold text-[#0B0C0E] hover:bg-[#ebb754] min-h-[38px]"
+                  >
+                    <ExternalLink className="h-3.5 w-3.5" />
+                    <span>Open Netflix Movie</span>
+                  </a>
+                  <button
+                    type="button"
+                    onClick={downloadNetflixExtensionZip}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.14] bg-white/[0.04] px-3.5 py-2 text-xs font-medium text-[#F4F4F5] hover:bg-white/[0.09] cursor-pointer min-h-[38px]"
+                  >
+                    <Download className="h-3.5 w-3.5 text-[#E5A93B]" />
+                    <span>{netflixExtConnected ? 'Extension ZIP' : 'Download Extension (.zip)'}</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Option B: Screen Share Netflix Tab (for mobile/iOS/Android guests) */}
+              <div className="rounded-lg border border-white/[0.1] bg-[#131519] p-4 flex flex-col justify-between gap-3">
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-sm font-semibold text-[#F4F4F5]">
+                      2. Stream Netflix Tab (Mobile Guests)
+                    </span>
+                    <span className="text-[11px] font-mono text-[#9CA3AF]">No Ext for Guests</span>
+                  </div>
+                  <p className="text-xs text-[#9CA3AF] leading-relaxed">
+                    Friends on iPhone/Android can watch directly without any extension. Turn off{' '}
+                    <strong className="text-[#F4F4F5]">Graphics Acceleration</strong> in Chrome/Edge settings so Netflix video is not blacked out, then share your Netflix tab + audio.
+                  </p>
+                </div>
+
+                <div>
+                  <button
+                    type="button"
+                    disabled={!supportsScreenShare}
+                    onClick={() => void handleStartScreenShare()}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.14] bg-white/[0.04] px-3.5 py-2 text-xs font-medium text-[#F4F4F5] hover:bg-white/[0.09] disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer min-h-[38px]"
+                  >
+                    <MonitorUp className="h-3.5 w-3.5 text-[#E5A93B]" />
+                    <span>
+                      {supportsScreenShare
+                        ? 'Broadcast Netflix Tab'
+                        : 'Desktop Host Only (Mobile Watch Ready)'}
+                    </span>
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div className="text-xs text-[#9CA3AF] border-t border-white/[0.08] pt-2.5 flex flex-wrap items-center justify-between gap-2">
+              <span>
+                Use the Play, Pause, and Timeline controls below—or click directly inside your synced Netflix tab.
+              </span>
+              <span className="font-mono text-[#F4F4F5]">
+                {formatTime(currentTime)} / {formatTime(duration)}
+              </span>
+            </div>
+          </div>
         ) : (
           <video
             ref={videoRef}
@@ -609,7 +866,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
         )}
 
         {/* Visible Buffering / Center Play / Stage Error Overlay */}
-        {media.mode !== 'none' && !showMediaChooser && !isYouTube && (
+        {media.mode !== 'none' && !showMediaChooser && !isYouTube && !isNetflix && (
           <>
             {mediaError ? (
               <div className="absolute inset-0 z-20 flex flex-col items-center justify-center bg-[#0B0C0E]/90 p-6 text-center backdrop-blur-sm">
@@ -667,7 +924,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
         </div>
 
         {/* Mobile/iOS Unmute Banner when autoplay forced muted playback */}
-        {needsUnmuteTap && media.mode !== 'none' && !isYouTube && (
+        {needsUnmuteTap && media.mode !== 'none' && !isYouTube && !isNetflix && (
           <button
             type="button"
             onClick={toggleMute}
@@ -716,7 +973,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
                     type="url"
                     value={urlInput}
                     onChange={(e) => setUrlInput(e.target.value)}
-                    placeholder="Paste YouTube link or direct MP4/WebM URL (https://...)"
+                    placeholder="Paste YouTube, Netflix, or direct MP4/WebM URL (https://...)"
                     className="w-full rounded-lg border border-white/[0.12] bg-[#131519] py-2.5 pl-9 pr-3 text-sm text-[#F4F4F5] placeholder:text-[#6B7280] focus:border-[#E5A93B] focus:outline-none min-h-[44px]"
                   />
                 </div>
@@ -729,7 +986,21 @@ export const VideoStage: React.FC<VideoStageProps> = ({
               </form>
 
               {/* Quick Actions Grid */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                <button
+                  type="button"
+                  onClick={() => void onLoadUrl('https://www.netflix.com', 'Netflix Watch Party').then(() => setShowMediaChooser(false))}
+                  className="flex flex-col items-start gap-2 rounded-lg border border-white/[0.1] bg-[#131519] p-4 text-left hover:border-white/[0.22] hover:bg-[#191C22] transition-colors cursor-pointer min-h-[44px]"
+                >
+                  <Tv className="h-5 w-5 text-[#E50914]" />
+                  <div>
+                    <div className="text-sm font-semibold text-[#F4F4F5]">Netflix Party</div>
+                    <div className="mt-0.5 text-xs text-[#9CA3AF]">
+                      Extension tab sync or screen stream
+                    </div>
+                  </div>
+                </button>
+
                 <button
                   type="button"
                   onClick={() => fileInputRef.current?.click()}
@@ -1033,6 +1304,56 @@ export const VideoStage: React.FC<VideoStageProps> = ({
             </button>
           </div>
         </div>
+
+        {/* Inline Video/Mic HTTPS Error Guidance when user clicks Video Call on plain HTTP LAN IP */}
+        {callError && (
+          <div className="mt-3 flex flex-wrap items-start justify-between gap-3 rounded-lg border border-[#DC2626]/40 bg-[#DC2626]/10 px-3 py-2.5 text-xs text-[#FCA5A5]">
+            <div className="space-y-1.5 flex-1 min-w-[220px]">
+              <p>{callError}</p>
+              {typeof window !== 'undefined' && !window.isSecureContext && (
+                <div className="flex flex-wrap items-center gap-2 text-[#F4F4F5]">
+                  <code className="rounded bg-[#0B0C0E] px-2 py-1 font-mono text-[11px] text-[#E5A93B]">
+                    cloudflared tunnel --url http://localhost:3000
+                  </code>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const cmd = 'cloudflared tunnel --url http://localhost:3000';
+                      const ta = document.createElement('textarea');
+                      ta.value = cmd;
+                      ta.style.position = 'fixed';
+                      ta.style.left = '-9999px';
+                      document.body.appendChild(ta);
+                      ta.select();
+                      try {
+                        document.execCommand('copy');
+                        setCopiedHttpsCmd(true);
+                        window.setTimeout(() => setCopiedHttpsCmd(false), 1600);
+                      } catch {
+                        // ignore
+                      }
+                      document.body.removeChild(ta);
+                    }}
+                    className="inline-flex items-center gap-1 rounded border border-white/[0.14] px-2 py-1 text-[11px] hover:bg-white/[0.08] cursor-pointer"
+                  >
+                    {copiedHttpsCmd ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+                    <span>{copiedHttpsCmd ? 'Copied' : 'Copy HTTPS command'}</span>
+                  </button>
+                </div>
+              )}
+            </div>
+            {onDismissCallError && (
+              <button
+                type="button"
+                onClick={onDismissCallError}
+                aria-label="Dismiss error"
+                className="rounded p-1 text-[#FCA5A5] hover:bg-white/[0.08] cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            )}
+          </div>
+        )}
       </div>
     </div>
   );

@@ -94,6 +94,8 @@ export default function App() {
             showMediaChooser={showMediaChooser}
             setShowMediaChooser={setShowMediaChooser}
             isInCall={p2p.isInCall}
+            callError={p2p.callError}
+            onDismissCallError={p2p.clearCallError}
             onToggleVideoCallQuick={() => {
               if (p2p.isInCall) {
                 void p2p.leaveCall();
