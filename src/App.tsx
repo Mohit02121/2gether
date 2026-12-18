@@ -42,10 +42,9 @@ export default function App() {
         if (!p2p.canControlPlayback) return;
         e.preventDefault();
         if (video.paused) {
-          void video.play().then(() => p2p.emitVideoSync('play')).catch(() => {});
+          void video.play().catch(() => {});
         } else {
           video.pause();
-          p2p.emitVideoSync('pause');
         }
       } else if (e.key.toLowerCase() === 'm') {
         video.muted = !video.muted;

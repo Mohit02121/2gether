@@ -223,6 +223,17 @@ export function useTelepartyP2P(videoRef: React.RefObject<HTMLVideoElement | nul
   const seqRef = useRef<number>(0);
   const lastRemoteSeqRef = useRef<number>(0);
   const remoteSyncGuardUntilRef = useRef<number>(0);
+  const remoteSeekTargetRef = useRef<{ time: number; until: number } | null>(null);
+  const pendingRemoteSyncRef = useRef<{
+    packet: Extract<DataChannelPacket, { type: 'sync:state' }>;
+    clockOffsetMs: number;
+    rttMs: number | null;
+  } | null>(null);
+  const playbackSnapshotRef = useRef<{ isPlaying: boolean; currentTime: number; playbackRate: number }>({
+    isPlaying: false,
+    currentTime: 0,
+    playbackRate: 1,
+  });
   const broadcastChannelRef = useRef<BroadcastChannel | null>(null);
   const localRoomIdRef = useRef<string>(randomId('room'));
   const [remoteSyncCommand, setRemoteSyncCommand] = useState<{
@@ -453,7 +464,12 @@ export function useTelepartyP2P(videoRef: React.RefObject<HTMLVideoElement | nul
         ? packet.currentTime + (oneWaySec + Math.min(elapsedSinceSend, 1.5)) * packet.playbackRate
         : packet.currentTime;
 
-      remoteSyncGuardUntilRef.current = performance.now() + 500;
+      remoteSyncGuardUntilRef.current = performance.now() + 900;
+      playbackSnapshotRef.current = {
+        isPlaying: packet.isPlaying,
+        currentTime: targetTime,
+        playbackRate: packet.playbackRate,
+      };
 
       if (mediaRef.current.mode === 'youtube') {
         setRemoteSyncCommand({
@@ -474,6 +490,13 @@ export function useTelepartyP2P(videoRef: React.RefObject<HTMLVideoElement | nul
 
       const isLiveStream = Boolean(video.srcObject);
 
+      // If video has not loaded metadata yet (e.g. just received media:announce), queue sync for loadedmetadata
+      if (!isLiveStream && video.readyState < 1) {
+        pendingRemoteSyncRef.current = { packet, clockOffsetMs, rttMs };
+        return;
+      }
+      pendingRemoteSyncRef.current = null;
+
       const driftSec = isLiveStream ? 0 : video.currentTime - targetTime;
       const driftMs = Math.round(driftSec * 1000);
       setLastDriftMs(driftMs);
@@ -481,6 +504,7 @@ export function useTelepartyP2P(videoRef: React.RefObject<HTMLVideoElement | nul
       if (!isLiveStream) {
         if (packet.action === 'seek' || Math.abs(driftSec) > 0.45) {
           if (Number.isFinite(targetTime) && targetTime >= 0) {
+            remoteSeekTargetRef.current = { time: targetTime, until: performance.now() + 2000 };
             video.currentTime = targetTime;
           }
           video.playbackRate = packet.playbackRate;
@@ -513,6 +537,21 @@ export function useTelepartyP2P(videoRef: React.RefObject<HTMLVideoElement | nul
     },
     [appendSyncLog, selfId, videoRef]
   );
+
+  // Flush queued remote sync as soon as <video> loads metadata
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video) return;
+    const onLoadedMetadata = () => {
+      const pending = pendingRemoteSyncRef.current;
+      if (pending) {
+        pendingRemoteSyncRef.current = null;
+        applyRemoteSync(pending.packet, pending.clockOffsetMs, pending.rttMs);
+      }
+    };
+    video.addEventListener('loadedmetadata', onLoadedMetadata);
+    return () => video.removeEventListener('loadedmetadata', onLoadedMetadata);
+  }, [applyRemoteSync, videoRef]);
 
   // Attach or detach local cinema broadcast stream across all active peers
   const pushBroadcastStreamToPeers = useCallback(
@@ -669,7 +708,7 @@ export function useTelepartyP2P(videoRef: React.RefObject<HTMLVideoElement | nul
 
           syncPeersState();
           const video = videoRef.current;
-          if (video && mediaRef.current.mode !== 'none') {
+          if (mediaRef.current.mode !== 'none') {
             sendPacket(dc, {
               type: 'media:announce',
               media: mediaRef.current,
@@ -677,9 +716,9 @@ export function useTelepartyP2P(videoRef: React.RefObject<HTMLVideoElement | nul
             });
             sendPacket(dc, {
               type: 'sync:state',
-              isPlaying: !video.paused,
-              currentTime: video.currentTime || 0,
-              playbackRate: video.playbackRate || 1,
+              isPlaying: video ? !video.paused : playbackSnapshotRef.current.isPlaying,
+              currentTime: video ? video.currentTime || 0 : playbackSnapshotRef.current.currentTime,
+              playbackRate: video ? video.playbackRate || 1 : playbackSnapshotRef.current.playbackRate,
               sentAtWall: Date.now(),
               seq: ++seqRef.current,
               senderId: selfId,
@@ -738,7 +777,9 @@ export function useTelepartyP2P(videoRef: React.RefObject<HTMLVideoElement | nul
               setPeers(packet.peers);
               if (
                 packet.media.mode !== 'none' &&
-                packet.media.mode !== mediaRef.current.mode &&
+                packet.media.mode !== 'local-file' &&
+                (packet.media.mode !== mediaRef.current.mode ||
+                  packet.media.url !== mediaRef.current.url) &&
                 !packet.media.isBroadcastingStream
               ) {
                 setMedia(packet.media);
@@ -781,6 +822,12 @@ export function useTelepartyP2P(videoRef: React.RefObject<HTMLVideoElement | nul
                 isBroadcastingStream: true,
                 streamId: packet.media.streamId,
               });
+            } else if (packet.media.mode === 'local-file') {
+              // Do not overwrite our own local blob URL when peer picks their matching local file
+              if (mediaRef.current.mode !== 'local-file') {
+                setRemoteMediaStream(null);
+                setMedia(packet.media);
+              }
             } else {
               setRemoteMediaStream(null);
               setMedia(packet.media);
@@ -1660,15 +1707,32 @@ export function useTelepartyP2P(videoRef: React.RefObject<HTMLVideoElement | nul
       action: 'play' | 'pause' | 'seek' | 'rate',
       overrideState?: { isPlaying: boolean; currentTime: number; playbackRate: number }
     ) => {
-      if (performance.now() < remoteSyncGuardUntilRef.current) return;
+      const now = performance.now();
+      const video = videoRef.current;
+
+      // Suppress echo seeked events triggered asynchronously by applyRemoteSync
+      if (
+        action === 'seek' &&
+        !overrideState &&
+        remoteSeekTargetRef.current &&
+        now < remoteSeekTargetRef.current.until &&
+        video &&
+        Math.abs(video.currentTime - remoteSeekTargetRef.current.time) < 1.2
+      ) {
+        remoteSeekTargetRef.current = null;
+        return;
+      }
+
+      if (now < remoteSyncGuardUntilRef.current) return;
       if (roleRef.current === 'guest' && controlPolicyRef.current === 'host-only') return;
 
-      const video = videoRef.current;
       const isPlaying = overrideState ? overrideState.isPlaying : Boolean(video && !video.paused);
       const currentTime = overrideState ? overrideState.currentTime : video?.currentTime || 0;
       const playbackRate = overrideState ? overrideState.playbackRate : video?.playbackRate || 1;
 
       if (!overrideState && !video) return;
+
+      playbackSnapshotRef.current = { isPlaying, currentTime, playbackRate };
 
       broadcastPacket({
         type: 'sync:state',

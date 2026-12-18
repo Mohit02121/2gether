@@ -102,6 +102,11 @@ export const VideoStage: React.FC<VideoStageProps> = ({
   const stageContainerRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const youtubeIframeRef = useRef<HTMLIFrameElement>(null);
+  const lastRemoteYouTubeAtRef = useRef<number>(0);
+  const lastYouTubeStateRef = useRef<number>(-1);
+  const currentTimeRef = useRef<number>(0);
+  const playbackRateRef = useRef<number>(1);
+  const suppressAutoLoadSyncUntilRef = useRef<number>(0);
 
   const [isPlaying, setIsPlaying] = useState(false);
   const [isBuffering, setIsBuffering] = useState(false);
@@ -117,6 +122,13 @@ export const VideoStage: React.FC<VideoStageProps> = ({
   const activeStream = remoteMediaStream || localBroadcastStream;
   const isLiveStream = Boolean(activeStream);
   const isYouTube = media.mode === 'youtube' && Boolean(media.url);
+
+  useEffect(() => {
+    currentTimeRef.current = currentTime;
+  }, [currentTime]);
+  useEffect(() => {
+    playbackRateRef.current = playbackRate;
+  }, [playbackRate]);
 
   const supportsScreenShare =
     typeof navigator !== 'undefined' &&
@@ -142,17 +154,20 @@ export const VideoStage: React.FC<VideoStageProps> = ({
   // Apply remote sync commands to YouTube iframe when in YouTube mode
   useEffect(() => {
     if (!isYouTube || !remoteSyncCommand) return;
+    lastRemoteYouTubeAtRef.current = performance.now();
     sendYouTubeCommand('seekTo', [remoteSyncCommand.currentTime, true]);
     if (remoteSyncCommand.isPlaying) {
+      lastYouTubeStateRef.current = 1;
       sendYouTubeCommand('playVideo');
       setIsPlaying(true);
     } else {
+      lastYouTubeStateRef.current = 2;
       sendYouTubeCommand('pauseVideo');
       setIsPlaying(false);
     }
   }, [isYouTube, remoteSyncCommand]);
 
-  // Listen to YouTube iframe postMessage state/time updates
+  // Listen to YouTube iframe postMessage state/time updates and emit sync on user clicks inside iframe
   useEffect(() => {
     if (!isYouTube) return;
     const onMessage = (ev: MessageEvent) => {
@@ -163,6 +178,10 @@ export const VideoStage: React.FC<VideoStageProps> = ({
           info?: { playerState?: number; currentTime?: number; duration?: number };
         };
         if (parsed.event === 'infoDelivery' && parsed.info) {
+          const nextTime =
+            typeof parsed.info.currentTime === 'number'
+              ? parsed.info.currentTime
+              : currentTimeRef.current;
           if (typeof parsed.info.currentTime === 'number') {
             setCurrentTime(parsed.info.currentTime);
           }
@@ -170,9 +189,22 @@ export const VideoStage: React.FC<VideoStageProps> = ({
             setDuration(parsed.info.duration);
           }
           if (typeof parsed.info.playerState === 'number') {
-            const playing = parsed.info.playerState === 1;
+            const st = parsed.info.playerState;
+            const playing = st === 1;
             setIsPlaying(playing);
-            setIsBuffering(parsed.info.playerState === 3);
+            setIsBuffering(st === 3);
+
+            const prevSt = lastYouTubeStateRef.current;
+            if ((st === 1 || st === 2) && st !== prevSt) {
+              lastYouTubeStateRef.current = st;
+              if (performance.now() - lastRemoteYouTubeAtRef.current > 800) {
+                onEmitSync(playing ? 'play' : 'pause', {
+                  isPlaying: playing,
+                  currentTime: nextTime,
+                  playbackRate: playbackRateRef.current,
+                });
+              }
+            }
           }
         }
       } catch {
@@ -181,7 +213,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
     };
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, [isYouTube]);
+  }, [isYouTube, onEmitSync]);
 
   // Bind srcObject or src URL to <video> and auto-start playback cleanly
   useEffect(() => {
@@ -217,6 +249,10 @@ export const VideoStage: React.FC<VideoStageProps> = ({
     } else if (media.url && (media.mode === 'url' || media.mode === 'local-file')) {
       video.srcObject = null;
       if (video.src !== media.url) {
+        if (role === 'guest') {
+          // Wait for Host's initial sync:state instead of echoing Guest's auto-start at t=0
+          suppressAutoLoadSyncUntilRef.current = performance.now() + 2500;
+        }
         video.src = media.url;
         setIsBuffering(true);
         video.load();
@@ -224,7 +260,6 @@ export const VideoStage: React.FC<VideoStageProps> = ({
           .play()
           .then(() => {
             setIsBuffering(false);
-            onEmitSync('play');
           })
           .catch((err) => {
             if (err && (err.name === 'NotAllowedError' || String(err).includes('play()'))) {
@@ -235,7 +270,6 @@ export const VideoStage: React.FC<VideoStageProps> = ({
                 .play()
                 .then(() => {
                   setIsBuffering(false);
-                  onEmitSync('play');
                 })
                 .catch(() => setIsBuffering(false));
             } else {
@@ -250,9 +284,9 @@ export const VideoStage: React.FC<VideoStageProps> = ({
       setIsBuffering(false);
       setIsPlaying(false);
     }
-  }, [activeStream, isYouTube, localBroadcastStream, media.mode, media.url, onEmitSync, remoteMediaStream, videoRef]);
+  }, [activeStream, isYouTube, localBroadcastStream, media.mode, media.url, remoteMediaStream, role, videoRef]);
 
-  // Sync local UI state with <video> events
+  // Sync local UI state AND emit P2P sync on all native <video> play/pause/seeked events
   useEffect(() => {
     const video = videoRef.current;
     if (!video) return;
@@ -263,8 +297,33 @@ export const VideoStage: React.FC<VideoStageProps> = ({
       if (video.muted && remoteMediaStream) {
         setNeedsUnmuteTap(true);
       }
+      if (
+        media.mode !== 'none' &&
+        !isYouTube &&
+        performance.now() >= suppressAutoLoadSyncUntilRef.current
+      ) {
+        onEmitSync('play');
+      }
     };
-    const onPause = () => setIsPlaying(false);
+    const onPause = () => {
+      setIsPlaying(false);
+      if (
+        media.mode !== 'none' &&
+        !isYouTube &&
+        performance.now() >= suppressAutoLoadSyncUntilRef.current
+      ) {
+        onEmitSync('pause');
+      }
+    };
+    const onSeeked = () => {
+      if (
+        media.mode !== 'none' &&
+        !isYouTube &&
+        performance.now() >= suppressAutoLoadSyncUntilRef.current
+      ) {
+        onEmitSync('seek');
+      }
+    };
     const onWaiting = () => setIsBuffering(true);
     const onCanPlay = () => setIsBuffering(false);
     const onTimeUpdate = () => setCurrentTime(video.currentTime || 0);
@@ -290,6 +349,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
 
     video.addEventListener('play', onPlay);
     video.addEventListener('pause', onPause);
+    video.addEventListener('seeked', onSeeked);
     video.addEventListener('waiting', onWaiting);
     video.addEventListener('canplay', onCanPlay);
     video.addEventListener('playing', onCanPlay);
@@ -302,6 +362,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
     return () => {
       video.removeEventListener('play', onPlay);
       video.removeEventListener('pause', onPause);
+      video.removeEventListener('seeked', onSeeked);
       video.removeEventListener('waiting', onWaiting);
       video.removeEventListener('canplay', onCanPlay);
       video.removeEventListener('playing', onCanPlay);
@@ -311,16 +372,21 @@ export const VideoStage: React.FC<VideoStageProps> = ({
       video.removeEventListener('ratechange', onRateChange);
       video.removeEventListener('error', onError);
     };
-  }, [media.mode, remoteMediaStream, videoRef]);
+  }, [isYouTube, media.mode, onEmitSync, remoteMediaStream, videoRef]);
 
   const togglePlay = () => {
     if (!canControlPlayback || media.mode === 'none') return;
+    suppressAutoLoadSyncUntilRef.current = 0;
     if (isYouTube) {
       if (isPlaying) {
+        lastRemoteYouTubeAtRef.current = performance.now();
+        lastYouTubeStateRef.current = 2;
         sendYouTubeCommand('pauseVideo');
         setIsPlaying(false);
         onEmitSync('pause', { isPlaying: false, currentTime, playbackRate });
       } else {
+        lastRemoteYouTubeAtRef.current = performance.now();
+        lastYouTubeStateRef.current = 1;
         sendYouTubeCommand('playVideo');
         setIsPlaying(true);
         onEmitSync('play', { isPlaying: true, currentTime, playbackRate });
@@ -330,23 +396,20 @@ export const VideoStage: React.FC<VideoStageProps> = ({
     const video = videoRef.current;
     if (!video) return;
     if (video.paused) {
-      void video
-        .play()
-        .then(() => onEmitSync('play'))
-        .catch(() => {
-          video.muted = true;
-          setIsMuted(true);
-          setNeedsUnmuteTap(true);
-          void video.play().then(() => onEmitSync('play')).catch(() => {});
-        });
+      void video.play().catch(() => {
+        video.muted = true;
+        setIsMuted(true);
+        setNeedsUnmuteTap(true);
+        void video.play().catch(() => {});
+      });
     } else {
       video.pause();
-      onEmitSync('pause');
     }
   };
 
   const handleSeek = (nextTime: number) => {
     if (!canControlPlayback || isLiveStream) return;
+    suppressAutoLoadSyncUntilRef.current = 0;
     if (isYouTube) {
       sendYouTubeCommand('seekTo', [nextTime, true]);
       setCurrentTime(nextTime);
@@ -357,7 +420,6 @@ export const VideoStage: React.FC<VideoStageProps> = ({
     if (!video) return;
     video.currentTime = nextTime;
     setCurrentTime(nextTime);
-    onEmitSync('seek');
   };
 
   const handleSkip = (deltaSec: number) => {
@@ -516,6 +578,22 @@ export const VideoStage: React.FC<VideoStageProps> = ({
                 JSON.stringify({ event: 'listening' }),
                 '*'
               );
+              if (remoteSyncCommand) {
+                const pendingCmd = remoteSyncCommand;
+                window.setTimeout(() => {
+                  lastRemoteYouTubeAtRef.current = performance.now();
+                  sendYouTubeCommand('seekTo', [pendingCmd.currentTime, true]);
+                  if (pendingCmd.isPlaying) {
+                    lastYouTubeStateRef.current = 1;
+                    sendYouTubeCommand('playVideo');
+                    setIsPlaying(true);
+                  } else {
+                    lastYouTubeStateRef.current = 2;
+                    sendYouTubeCommand('pauseVideo');
+                    setIsPlaying(false);
+                  }
+                }, 450);
+              }
             }}
             className="h-full w-full border-0"
           />
