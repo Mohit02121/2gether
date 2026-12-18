@@ -1,0 +1,59 @@
+(function () {
+  const appStatusEl = document.getElementById('app-status');
+  const netflixStatusEl = document.getElementById('netflix-status');
+  const focusAppBtn = document.getElementById('focus-app-btn');
+  const focusNetflixBtn = document.getElementById('focus-netflix-btn');
+
+  function refreshStatus() {
+    chrome.runtime.sendMessage({ type: 'POPUP_GET_STATUS' }, (resp) => {
+      if (chrome.runtime.lastError || !resp) {
+        if (appStatusEl) {
+          appStatusEl.textContent = 'Reload page';
+          appStatusEl.className = 'status warn';
+        }
+        return;
+      }
+
+      if (appStatusEl) {
+        if (resp.appOpen) {
+          appStatusEl.textContent = 'Connected';
+          appStatusEl.className = 'status ok';
+        } else {
+          appStatusEl.textContent = 'Not open';
+          appStatusEl.className = 'status warn';
+        }
+      }
+
+      if (netflixStatusEl) {
+        if (resp.netflixWatchOpen) {
+          netflixStatusEl.textContent = 'Video ready';
+          netflixStatusEl.className = 'status ok';
+        } else if (resp.netflixOpen) {
+          netflixStatusEl.textContent = 'Open a video';
+          netflixStatusEl.className = 'status warn';
+        } else {
+          netflixStatusEl.textContent = 'Not open';
+          netflixStatusEl.className = 'status warn';
+        }
+      }
+    });
+  }
+
+  if (focusAppBtn) {
+    focusAppBtn.addEventListener('click', () => {
+      chrome.runtime.sendMessage({ type: 'POPUP_FOCUS_OR_OPEN_APP' }, () => {
+        window.close();
+      });
+    });
+  }
+
+  if (focusNetflixBtn) {
+    focusNetflixBtn.addEventListener('click', () => {
+      chrome.runtime.sendMessage({ type: 'POPUP_FOCUS_OR_OPEN_NETFLIX' }, () => {
+        window.close();
+      });
+    });
+  }
+
+  refreshStatus();
+})();

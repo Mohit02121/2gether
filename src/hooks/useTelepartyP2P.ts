@@ -1496,8 +1496,9 @@ export function useTelepartyP2P(videoRef: React.RefObject<HTMLVideoElement | nul
       setCallError(null);
       if (!navigator.mediaDevices?.getUserMedia) {
         const isPlainHttp = typeof window !== 'undefined' && !window.isSecureContext;
+        const activePort = (typeof window !== 'undefined' && window.location.port) || '3000';
         const msg = isPlainHttp
-          ? `Camera & microphone require HTTPS (currently opened on ${window.location.origin}). Movie playback & chat still work over HTTP, or run "cloudflared tunnel --url http://localhost:3000" for instant HTTPS on all devices.`
+          ? `Camera & microphone require HTTPS (currently opened on ${window.location.origin}). Movie playback & chat still work over HTTP, or run "cloudflared tunnel --url http://localhost:${activePort}" on your computer for instant HTTPS on all devices.`
           : 'Camera and microphone access is unavailable in this browser.';
         setCallError(msg);
         throw new Error(msg);
@@ -1711,7 +1712,7 @@ export function useTelepartyP2P(videoRef: React.RefObject<HTMLVideoElement | nul
   // Emit local video state change to peers
   const emitVideoSync = useCallback(
     (
-      action: 'play' | 'pause' | 'seek' | 'rate',
+      action: 'play' | 'pause' | 'seek' | 'rate' | 'cue',
       overrideState?: { isPlaying: boolean; currentTime: number; playbackRate: number }
     ) => {
       const now = performance.now();

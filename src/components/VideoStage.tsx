@@ -16,6 +16,7 @@ import {
   Radio,
   RotateCcw,
   RotateCw,
+  Timer,
   Tv,
   Video,
   Volume2,
@@ -23,7 +24,7 @@ import {
   X,
 } from 'lucide-react';
 import { downloadNetflixExtensionZip } from '../lib/netflixExtensionZip';
-import { MediaDescriptor, PeerRole, ReactionBurst } from '../types/teleparty';
+import { ChatMessage, MediaDescriptor, PeerRole, ReactionBurst } from '../types/teleparty';
 
 interface VideoStageProps {
   videoRef: React.RefObject<HTMLVideoElement | null>;
@@ -33,8 +34,11 @@ interface VideoStageProps {
   canControlPlayback: boolean;
   role: PeerRole;
   reactions: ReactionBurst[];
+  messages?: ChatMessage[];
+  roomName?: string;
+  peerCount?: number;
   onEmitSync: (
-    action: 'play' | 'pause' | 'seek' | 'rate',
+    action: 'play' | 'pause' | 'seek' | 'rate' | 'cue',
     overrideState?: { isPlaying: boolean; currentTime: number; playbackRate: number }
   ) => void;
   remoteSyncCommand: {
@@ -45,6 +49,7 @@ interface VideoStageProps {
     nonce: number;
   } | null;
   onSendReaction: (emoji: string) => void;
+  onSendChat?: (text: string) => void;
   onLoadUrl: (url: string, title?: string) => Promise<void>;
   onLoadFile: (file: File) => Promise<void>;
   onStartScreenShare: () => Promise<void>;
@@ -93,9 +98,13 @@ export const VideoStage: React.FC<VideoStageProps> = ({
   canControlPlayback,
   role,
   reactions,
+  messages = [],
+  roomName = 'Teleparty Plus',
+  peerCount = 1,
   onEmitSync,
   remoteSyncCommand,
   onSendReaction,
+  onSendChat,
   onLoadUrl,
   onLoadFile,
   onStartScreenShare,
@@ -118,6 +127,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
   const currentTimeRef = useRef<number>(0);
   const playbackRateRef = useRef<number>(1);
   const suppressAutoLoadSyncUntilRef = useRef<number>(0);
+  const lastForwardedReactionIdRef = useRef<string | null>(null);
 
   const [isPlaying, setIsPlaying] = useState(false);
   const [isBuffering, setIsBuffering] = useState(false);
@@ -131,7 +141,13 @@ export const VideoStage: React.FC<VideoStageProps> = ({
   const [needsUnmuteTap, setNeedsUnmuteTap] = useState(false);
   const [netflixExtConnected, setNetflixExtConnected] = useState(false);
   const [netflixTabOpen, setNetflixTabOpen] = useState(false);
+  const [netflixDetectedTitle, setNetflixDetectedTitle] = useState<string>('');
+  const [syncCueBanner, setSyncCueBanner] = useState<string | null>(null);
+  const [cueTimeInput, setCueTimeInput] = useState<string>('00:00');
+  const [soundAlerts, setSoundAlerts] = useState<boolean>(true);
+  const [copiedChromeSettings, setCopiedChromeSettings] = useState(false);
   const [copiedHttpsCmd, setCopiedHttpsCmd] = useState(false);
+  const audioCtxRef = useRef<AudioContext | null>(null);
 
   const activeStream = remoteMediaStream || localBroadcastStream;
   const isLiveStream = Boolean(activeStream);
@@ -183,6 +199,77 @@ export const VideoStage: React.FC<VideoStageProps> = ({
     );
   };
 
+  const playBeep = (freq: number, durationMs = 110) => {
+    if (!soundAlerts) return;
+    try {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (!AudioCtx) return;
+      if (!audioCtxRef.current || audioCtxRef.current.state === 'closed') {
+        audioCtxRef.current = new AudioCtx();
+      }
+      const ctx = audioCtxRef.current;
+      if (ctx.state === 'suspended') {
+        void ctx.resume().catch(() => {});
+      }
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.value = freq;
+      gain.gain.setValueAtTime(0.08, ctx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + durationMs / 1000);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start();
+      osc.stop(ctx.currentTime + durationMs / 1000 + 0.02);
+    } catch {
+      // ignore AudioContext restriction
+    }
+  };
+
+  const parseTimestampInput = (raw: string): number => {
+    const parts = raw.trim().split(':').map((n) => Number(n));
+    if (parts.some((n) => !Number.isFinite(n) || n < 0)) return currentTime;
+    if (parts.length === 1) return parts[0];
+    if (parts.length === 2) return parts[0] * 60 + parts[1];
+    if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
+    return currentTime;
+  };
+
+  const startSyncCueCountdown = (targetTime: number) => {
+    setCurrentTime(targetTime);
+    setSyncCueBanner(`3 · Scrub Netflix to ${formatTime(targetTime)}`);
+    playBeep(440, 100);
+    window.setTimeout(() => {
+      setSyncCueBanner(`2 · Ready at ${formatTime(targetTime)}...`);
+      playBeep(440, 100);
+    }, 1000);
+    window.setTimeout(() => {
+      setSyncCueBanner('1 · Finger on Play...');
+      playBeep(440, 100);
+    }, 2000);
+    window.setTimeout(() => {
+      setSyncCueBanner(`GO! Tap Play on Netflix now (${formatTime(targetTime)})`);
+      playBeep(880, 220);
+      setIsPlaying(true);
+      window.setTimeout(() => setSyncCueBanner(null), 3500);
+    }, 3000);
+  };
+
+  const handleStartSyncCue = () => {
+    if (!canControlPlayback) return;
+    const parsedTime = parseTimestampInput(cueTimeInput);
+    setCurrentTime(parsedTime);
+    setCueTimeInput(formatTime(parsedTime));
+    onEmitSync('cue', {
+      isPlaying: true,
+      currentTime: parsedTime,
+      playbackRate,
+    });
+    startSyncCueCountdown(parsedTime);
+  };
+
   // Mark document for Netflix Sync Bridge extension & listen to extension events
   useEffect(() => {
     document.documentElement.dataset.telepartyPlus = '1';
@@ -200,6 +287,14 @@ export const VideoStage: React.FC<VideoStageProps> = ({
         setNetflixTabOpen(Boolean(ev.data.status.netflixOpen));
       }
 
+      if (ev.data.type === 'NETFLIX_CHAT_SEND' && typeof ev.data.text === 'string' && onSendChat) {
+        onSendChat(ev.data.text);
+      }
+
+      if (ev.data.type === 'NETFLIX_REACTION_SEND' && typeof ev.data.emoji === 'string') {
+        onSendReaction(ev.data.emoji);
+      }
+
       if (ev.data.type === 'NETFLIX_EVENT' && ev.data.event) {
         setNetflixExtConnected(true);
         setNetflixTabOpen(true);
@@ -209,7 +304,11 @@ export const VideoStage: React.FC<VideoStageProps> = ({
           currentTime?: number;
           duration?: number;
           playbackRate?: number;
+          title?: string;
         };
+        if (evt.title && evt.title.trim()) {
+          setNetflixDetectedTitle(evt.title.trim());
+        }
         if (typeof evt.currentTime === 'number' && Number.isFinite(evt.currentTime)) {
           setCurrentTime(evt.currentTime);
         }
@@ -248,7 +347,56 @@ export const VideoStage: React.FC<VideoStageProps> = ({
       window.removeEventListener('message', onBridgeMessage);
       window.clearInterval(pingTimer);
     };
-  }, [canControlPlayback, isNetflix, onEmitSync]);
+  }, [canControlPlayback, isNetflix, onEmitSync, onSendChat, onSendReaction]);
+
+  // Forward live room chat & peer count into Netflix HUD whenever extension is connected
+  useEffect(() => {
+    if (!netflixExtConnected) return;
+    window.postMessage(
+      {
+        channel: 'tp-plus-bridge',
+        dir: 'app-to-ext',
+        type: 'OVERLAY_STATE',
+        state: {
+          roomName,
+          peerCount,
+          messages: messages.slice(-25).map((m) => ({
+            senderName: m.senderName,
+            senderColor: m.senderColor,
+            text: m.text,
+            isSystem: m.isSystem,
+          })),
+        },
+      },
+      '*'
+    );
+  }, [messages, netflixExtConnected, peerCount, roomName]);
+
+  // Forward incoming emoji reactions directly onto the Netflix video tab HUD
+  useEffect(() => {
+    if (!netflixExtConnected || reactions.length === 0) return;
+    const newest = reactions[reactions.length - 1];
+    if (newest.id === lastForwardedReactionIdRef.current) return;
+    lastForwardedReactionIdRef.current = newest.id;
+    window.postMessage(
+      {
+        channel: 'tp-plus-bridge',
+        dir: 'app-to-ext',
+        type: 'REACTION_OUT',
+        reaction: { emoji: newest.emoji, senderName: newest.senderName },
+      },
+      '*'
+    );
+  }, [netflixExtConnected, reactions]);
+
+  // Tick local Netflix remote clock when in Sync Cue mode without extension
+  useEffect(() => {
+    if (!isNetflix || !isPlaying || netflixExtConnected) return;
+    const timer = window.setInterval(() => {
+      setCurrentTime((t) => t + playbackRateRef.current);
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [isNetflix, isPlaying, netflixExtConnected]);
 
   // Apply remote sync commands to YouTube iframe or Netflix Bridge Extension
   useEffect(() => {
@@ -266,6 +414,21 @@ export const VideoStage: React.FC<VideoStageProps> = ({
         setIsPlaying(false);
       }
     } else if (isNetflix) {
+      if (remoteSyncCommand.action === 'cue') {
+        startSyncCueCountdown(remoteSyncCommand.currentTime);
+      } else if (remoteSyncCommand.action === 'pause') {
+        playBeep(330, 140);
+        setSyncCueBanner(`Partner paused at ${formatTime(remoteSyncCommand.currentTime)} — Pause Netflix`);
+        window.setTimeout(() => setSyncCueBanner(null), 3500);
+      } else if (remoteSyncCommand.action === 'play') {
+        playBeep(660, 140);
+        setSyncCueBanner(`Partner resumed at ${formatTime(remoteSyncCommand.currentTime)} — Press Play`);
+        window.setTimeout(() => setSyncCueBanner(null), 3200);
+      } else if (remoteSyncCommand.action === 'seek') {
+        playBeep(520, 120);
+        setSyncCueBanner(`Partner jumped to ${formatTime(remoteSyncCommand.currentTime)} — Scrub Netflix`);
+        window.setTimeout(() => setSyncCueBanner(null), 3500);
+      }
       sendNetflixCommand({
         action: remoteSyncCommand.action,
         isPlaying: remoteSyncCommand.isPlaying,
@@ -273,6 +436,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
         playbackRate: remoteSyncCommand.playbackRate,
       });
       setCurrentTime(remoteSyncCommand.currentTime);
+      setCueTimeInput(formatTime(remoteSyncCommand.currentTime));
       setIsPlaying(remoteSyncCommand.isPlaying);
       setPlaybackRate(remoteSyncCommand.playbackRate);
     }
@@ -749,108 +913,170 @@ export const VideoStage: React.FC<VideoStageProps> = ({
             className="h-full w-full border-0"
           />
         ) : isNetflix ? (
-          <div className="flex h-full w-full flex-col justify-between overflow-y-auto bg-[#090A0D] p-4 sm:p-7">
+          <div className="flex h-full w-full flex-col justify-between overflow-y-auto bg-[#090A0D] p-4 sm:p-6">
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.08] pb-3">
               <div className="flex items-center gap-2.5">
                 <Tv className="h-5 w-5 text-[#E50914]" />
                 <div>
                   <h3 className="font-display text-base sm:text-lg font-bold text-[#F4F4F5]">
-                    {media.title}
+                    {netflixDetectedTitle || media.title}
                   </h3>
                   <p className="text-xs text-[#9CA3AF]">
-                    Netflix DRM blocks iframe embeds in browsers—sync using the Extension Bridge or Stream Tab.
+                    iPad &amp; Cross-Device Netflix Watch Party — zero extensions required.
                   </p>
                 </div>
               </div>
-              <div className="flex items-center gap-3 text-xs font-mono">
-                <span className={netflixExtConnected ? 'text-[#34D399]' : 'text-[#E5A93B]'}>
-                  {netflixExtConnected ? 'Extension Ready' : 'Extension Not Installed'}
-                </span>
-                {netflixExtConnected && (
-                  <span className={netflixTabOpen ? 'text-[#34D399]' : 'text-[#9CA3AF]'}>
-                    · {netflixTabOpen ? 'Netflix Tab Linked' : 'Open Netflix Tab'}
-                  </span>
-                )}
+              <div className="flex items-center gap-3 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setSoundAlerts((v) => !v)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.12] bg-[#131519] px-2.5 py-1.5 text-xs text-[#F4F4F5] hover:border-white/[0.25] cursor-pointer"
+                >
+                  {soundAlerts ? <Volume2 className="h-3.5 w-3.5 text-[#E5A93B]" /> : <VolumeX className="h-3.5 w-3.5 text-[#9CA3AF]" />}
+                  <span>{soundAlerts ? 'Beep Cues On' : 'Beep Cues Off'}</span>
+                </button>
               </div>
             </div>
 
-            <div className="my-4 grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-              {/* Option A: Serverless Chrome/Edge Extension Bridge */}
-              <div className="rounded-lg border border-white/[0.1] bg-[#131519] p-4 flex flex-col justify-between gap-3">
+            {syncCueBanner && (
+              <div className="my-2.5 rounded-lg border border-[#E5A93B]/60 bg-[#E5A93B]/15 px-4 py-3 text-center font-display text-sm sm:text-base font-bold text-[#E5A93B]">
+                {syncCueBanner}
+              </div>
+            )}
+
+            <div className="my-3 grid grid-cols-1 md:grid-cols-2 gap-3.5">
+              {/* Option 1: iPad Native Netflix App / Split-View 3-2-1 Sync Cue */}
+              <div className="rounded-lg border border-[#E5A93B]/30 bg-[#131519] p-4 flex flex-col justify-between gap-3">
                 <div className="space-y-2">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-sm font-semibold text-[#F4F4F5]">
-                      1. Netflix Tab Sync (Best Quality)
+                      1. iPad App 3-2-1 Sync Cue
                     </span>
-                    <span className="text-[11px] font-mono text-[#E5A93B]">4K · Zero Lag</span>
+                    <span className="text-[11px] font-mono text-[#34D399]">iPad ↔ iPad / Mac</span>
                   </div>
                   <p className="text-xs text-[#9CA3AF] leading-relaxed">
-                    {netflixExtConnected
-                      ? 'Bridge active! Open your Netflix video tab and press Play, Pause, or Seek in either tab to sync with everyone.'
-                      : 'Click Download Extension (.zip), unzip it, open chrome://extensions → turn ON Developer Mode → Load unpacked and pick the unzipped teleparty-netflix-bridge folder (or netflix-extension/ in the repo).'}
+                    Open the <strong className="text-[#F4F4F5]">Netflix app</strong> in iPad Split View (or PiP) alongside this page. Enter the starting time below, scrub Netflix there, and tap <strong className="text-[#F4F4F5]">3-2-1 Sync</strong> so both devices tap Play on the beep!
                   </p>
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    type="text"
+                    aria-label="Start timestamp"
+                    value={cueTimeInput}
+                    onChange={(e) => setCueTimeInput(e.target.value)}
+                    placeholder="00:00"
+                    className="w-20 rounded-lg border border-white/[0.14] bg-[#0B0C0E] px-2.5 py-2 font-mono text-xs text-center text-[#F4F4F5] focus:border-[#E5A93B] focus:outline-none min-h-[38px]"
+                  />
+                  <button
+                    type="button"
+                    disabled={!canControlPlayback}
+                    onClick={handleStartSyncCue}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#E5A93B] px-3.5 py-2 text-xs font-semibold text-[#0B0C0E] hover:bg-[#ebb754] disabled:opacity-45 cursor-pointer min-h-[38px]"
+                  >
+                    <Timer className="h-3.5 w-3.5" />
+                    <span>Start 3-2-1 Sync</span>
+                  </button>
                   <a
                     href={media.url || 'https://www.netflix.com'}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#E5A93B] px-3.5 py-2 text-xs font-semibold text-[#0B0C0E] hover:bg-[#ebb754] min-h-[38px]"
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.14] bg-white/[0.04] px-3 py-2 text-xs font-medium text-[#F4F4F5] hover:bg-white/[0.09] min-h-[38px]"
                   >
-                    <ExternalLink className="h-3.5 w-3.5" />
-                    <span>Open Netflix Movie</span>
+                    <ExternalLink className="h-3.5 w-3.5 text-[#E5A93B]" />
+                    <span>Open Netflix</span>
                   </a>
-                  <button
-                    type="button"
-                    onClick={downloadNetflixExtensionZip}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.14] bg-white/[0.04] px-3.5 py-2 text-xs font-medium text-[#F4F4F5] hover:bg-white/[0.09] cursor-pointer min-h-[38px]"
-                  >
-                    <Download className="h-3.5 w-3.5 text-[#E5A93B]" />
-                    <span>{netflixExtConnected ? 'Extension ZIP' : 'Download Extension (.zip)'}</span>
-                  </button>
                 </div>
               </div>
 
-              {/* Option B: Screen Share Netflix Tab (for mobile/iOS/Android guests) */}
+              {/* Option 2: Live Netflix Stream from Desktop Host to iPad */}
               <div className="rounded-lg border border-white/[0.1] bg-[#131519] p-4 flex flex-col justify-between gap-3">
                 <div className="space-y-2">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-sm font-semibold text-[#F4F4F5]">
-                      2. Stream Netflix Tab (Mobile Guests)
+                      2. Watch Host Stream Inside iPad
                     </span>
-                    <span className="text-[11px] font-mono text-[#9CA3AF]">No Ext for Guests</span>
+                    <span className="text-[11px] font-mono text-[#9CA3AF]">Single Screen</span>
                   </div>
                   <p className="text-xs text-[#9CA3AF] leading-relaxed">
-                    Friends on iPhone/Android can watch directly without any extension. Turn off{' '}
-                    <strong className="text-[#F4F4F5]">Graphics Acceleration</strong> in Chrome/Edge settings so Netflix video is not blacked out, then share your Netflix tab + audio.
+                    {supportsScreenShare
+                      ? 'Streaming from your Mac/PC? Turn off Graphics Acceleration in Chrome settings so video isn’t black, then share your Netflix tab + audio so iPad guests watch right here.'
+                      : 'If your Host is on a Mac/Windows laptop, ask them to tap Broadcast Tab—Netflix plays right here inside your iPad browser alongside Chat & Video Call.'}
                   </p>
                 </div>
 
-                <div>
-                  <button
-                    type="button"
-                    disabled={!supportsScreenShare}
-                    onClick={() => void handleStartScreenShare()}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.14] bg-white/[0.04] px-3.5 py-2 text-xs font-medium text-[#F4F4F5] hover:bg-white/[0.09] disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer min-h-[38px]"
-                  >
-                    <MonitorUp className="h-3.5 w-3.5 text-[#E5A93B]" />
-                    <span>
-                      {supportsScreenShare
-                        ? 'Broadcast Netflix Tab'
-                        : 'Desktop Host Only (Mobile Watch Ready)'}
+                <div className="flex flex-wrap items-center gap-2">
+                  {supportsScreenShare ? (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => void handleStartScreenShare()}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.14] bg-white/[0.04] px-3.5 py-2 text-xs font-medium text-[#F4F4F5] hover:bg-white/[0.09] cursor-pointer min-h-[38px]"
+                      >
+                        <MonitorUp className="h-3.5 w-3.5 text-[#E5A93B]" />
+                        <span>Broadcast Netflix Tab</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const ta = document.createElement('textarea');
+                          ta.value = 'chrome://settings/system';
+                          ta.style.position = 'fixed';
+                          ta.style.left = '-9999px';
+                          document.body.appendChild(ta);
+                          ta.select();
+                          try {
+                            document.execCommand('copy');
+                            setCopiedChromeSettings(true);
+                            window.setTimeout(() => setCopiedChromeSettings(false), 1600);
+                          } catch {
+                            // ignore
+                          }
+                          document.body.removeChild(ta);
+                        }}
+                        className="inline-flex items-center gap-1 rounded-lg border border-white/[0.1] px-2.5 py-2 text-[11px] text-[#9CA3AF] hover:text-[#F4F4F5] cursor-pointer min-h-[38px]"
+                      >
+                        {copiedChromeSettings ? <Check className="h-3 w-3 text-[#34D399]" /> : <Copy className="h-3 w-3" />}
+                        <span>{copiedChromeSettings ? 'Copied Chrome settings' : 'Copy Chrome settings'}</span>
+                      </button>
+                    </>
+                  ) : (
+                    <span className="text-xs font-medium text-[#E5A93B]">
+                      {netflixExtConnected && netflixTabOpen
+                        ? 'Linked & synced live'
+                        : 'Ready to receive Host video stream automatically'}
                     </span>
-                  </button>
+                  )}
                 </div>
               </div>
             </div>
 
             <div className="text-xs text-[#9CA3AF] border-t border-white/[0.08] pt-2.5 flex flex-wrap items-center justify-between gap-2">
-              <span>
-                Use the Play, Pause, and Timeline controls below—or click directly inside your synced Netflix tab.
-              </span>
-              <span className="font-mono text-[#F4F4F5]">
-                {formatTime(currentTime)} / {formatTime(duration)}
+              <div className="flex flex-wrap items-center gap-3">
+                <span>
+                  {isPlaying
+                    ? 'Synced Clock Running — tap Play/Pause or +/-10s below to cue your partner.'
+                    : 'Paused — tap Start 3-2-1 Sync above or Play below.'}
+                </span>
+                {supportsScreenShare && (
+                  netflixExtConnected ? (
+                    <span className="font-medium text-[#34D399]">
+                      {netflixTabOpen ? '· Desktop Bridge Active' : '· Desktop Bridge Ready'}
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => downloadNetflixExtensionZip()}
+                      className="inline-flex items-center gap-1 text-[#E5A93B] hover:underline cursor-pointer"
+                    >
+                      <Download className="h-3 w-3" />
+                      <span>Desktop Bridge (.zip)</span>
+                    </button>
+                  )
+                )}
+              </div>
+              <span className="font-mono text-sm font-semibold text-[#F4F4F5]">
+                Party Clock: {formatTime(currentTime)}
               </span>
             </div>
           </div>
@@ -996,7 +1222,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
                   <div>
                     <div className="text-sm font-semibold text-[#F4F4F5]">Netflix Party</div>
                     <div className="mt-0.5 text-xs text-[#9CA3AF]">
-                      Extension tab sync or screen stream
+                      iPad 3-2-1 sync cue or live stream
                     </div>
                   </div>
                 </button>
@@ -1313,12 +1539,12 @@ export const VideoStage: React.FC<VideoStageProps> = ({
               {typeof window !== 'undefined' && !window.isSecureContext && (
                 <div className="flex flex-wrap items-center gap-2 text-[#F4F4F5]">
                   <code className="rounded bg-[#0B0C0E] px-2 py-1 font-mono text-[11px] text-[#E5A93B]">
-                    cloudflared tunnel --url http://localhost:3000
+                    {`cloudflared tunnel --url http://localhost:${window.location.port || '3000'}`}
                   </code>
                   <button
                     type="button"
                     onClick={() => {
-                      const cmd = 'cloudflared tunnel --url http://localhost:3000';
+                      const cmd = `cloudflared tunnel --url http://localhost:${window.location.port || '3000'}`;
                       const ta = document.createElement('textarea');
                       ta.value = cmd;
                       ta.style.position = 'fixed';

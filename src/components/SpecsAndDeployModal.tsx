@@ -145,7 +145,7 @@ export const SpecsAndDeployModal: React.FC<SpecsAndDeployModalProps> = ({ isOpen
                     <strong className="text-[#F4F4F5]">iOS &amp; Android Inline Playback:</strong> Uses <code className="font-mono">playsInline</code> + <code className="font-mono">webkit-playsinline</code> and automatic muted fallback with a one-tap unmute control when mobile browsers restrict unmuted remote play.
                   </li>
                   <li>
-                    <strong className="text-[#F4F4F5]">5 Media Modes:</strong> Direct MP4/WebM URLs, YouTube embeds, Netflix Watch Party (via bundled zero-server Chrome/Edge Sync Bridge extension or Screen Share), local video files, and an offline procedural calibration reel.
+                    <strong className="text-[#F4F4F5]">5 Media Modes:</strong> Direct MP4/WebM URLs, YouTube embeds, Netflix Watch Party (iPad 3-2-1 Sync Cue + Party Clock or Host Screen Share), local video files, and an offline procedural calibration reel.
                   </li>
                 </ul>
               </section>

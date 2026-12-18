@@ -20,6 +20,20 @@
     }
   }
 
+  function getTitle() {
+    try {
+      const titleEl = document.querySelector('[data-uia="video-title"]');
+      if (titleEl && titleEl.textContent) {
+        const clean = titleEl.textContent.replace(/\s+/g, ' ').trim();
+        if (clean) return clean;
+      }
+      const docTitle = (document.title || '').replace(/\s*-\s*Netflix$/i, '').trim();
+      return docTitle && docTitle !== 'Netflix' ? docTitle : '';
+    } catch {
+      return '';
+    }
+  }
+
   function emitEvent(action, overridePlaying) {
     const video = activeVideo || document.querySelector('video');
     if (!video) return;
@@ -45,6 +59,7 @@
           currentTime,
           duration,
           playbackRate,
+          title: getTitle(),
           url: window.location.href,
         },
       },

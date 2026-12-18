@@ -84,6 +84,10 @@ export default function App() {
             onEmitSync={p2p.emitVideoSync}
             remoteSyncCommand={p2p.remoteSyncCommand}
             onSendReaction={p2p.sendReaction}
+            onSendChat={p2p.sendChatMessage}
+            roomName={p2p.roomName}
+            peerCount={connectedPeerCount}
+            messages={p2p.messages}
             onLoadUrl={p2p.loadVideoUrl}
             onLoadFile={(file) => p2p.loadLocalFile(file, false)}
             onStartScreenShare={p2p.startScreenShare}

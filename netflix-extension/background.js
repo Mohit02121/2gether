@@ -1,18 +1,67 @@
-const appTabIds = new Set();
+const NETFLIX_QUERY = ['https://www.netflix.com/*', 'https://netflix.com/*'];
+const STORAGE_KEY_APPS = 'tp_app_tab_ids';
+const STORAGE_KEY_LAST_URL = 'tp_last_app_url';
 
-function broadcastToApps(payload) {
-  chrome.tabs.query({}, (tabs) => {
-    for (const tab of tabs) {
-      if (!tab.id) continue;
-      if (appTabIds.size > 0 && !appTabIds.has(tab.id)) continue;
-      chrome.tabs.sendMessage(tab.id, payload).catch(() => {});
+async function getStoredAppIds() {
+  try {
+    const res = await chrome.storage.local.get([STORAGE_KEY_APPS, STORAGE_KEY_LAST_URL]);
+    const list = Array.isArray(res[STORAGE_KEY_APPS]) ? res[STORAGE_KEY_APPS] : [];
+    return {
+      tabIds: new Set(list),
+      lastAppUrl: typeof res[STORAGE_KEY_LAST_URL] === 'string' ? res[STORAGE_KEY_LAST_URL] : null,
+    };
+  } catch {
+    return { tabIds: new Set(), lastAppUrl: null };
+  }
+}
+
+async function saveAppTab(tabId, url) {
+  if (!tabId) return;
+  try {
+    const { tabIds } = await getStoredAppIds();
+    tabIds.add(tabId);
+    const update = { [STORAGE_KEY_APPS]: Array.from(tabIds) };
+    if (url && !url.includes('netflix.com')) {
+      update[STORAGE_KEY_LAST_URL] = url;
     }
+    await chrome.storage.local.set(update);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+async function removeAppTab(tabId) {
+  try {
+    const { tabIds } = await getStoredAppIds();
+    if (tabIds.delete(tabId)) {
+      await chrome.storage.local.set({ [STORAGE_KEY_APPS]: Array.from(tabIds) });
+    }
+  } catch {
+    // ignore
+  }
+}
+
+async function findAppTabs() {
+  const { tabIds } = await getStoredAppIds();
+  const allTabs = await chrome.tabs.query({});
+  return allTabs.filter((tab) => {
+    if (!tab.id) return false;
+    if (tabIds.has(tab.id)) return true;
+    return typeof tab.title === 'string' && tab.title.includes('Teleparty Plus');
   });
 }
 
+async function broadcastToApps(payload) {
+  const tabs = await findAppTabs();
+  for (const tab of tabs) {
+    if (!tab.id) continue;
+    chrome.tabs.sendMessage(tab.id, payload).catch(() => {});
+  }
+}
+
 function sendToNetflixTabs(payload) {
-  chrome.tabs.query({ url: 'https://www.netflix.com/*' }, (tabs) => {
-    for (const tab of tabs) {
+  chrome.tabs.query({ url: NETFLIX_QUERY }, (tabs) => {
+    for (const tab of tabs || []) {
       if (tab.id) {
         chrome.tabs.sendMessage(tab.id, payload).catch(() => {});
       }
@@ -21,7 +70,7 @@ function sendToNetflixTabs(payload) {
 }
 
 chrome.tabs.onRemoved.addListener((tabId) => {
-  appTabIds.delete(tabId);
+  void removeAppTab(tabId);
 });
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
@@ -29,30 +78,133 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
   if (msg.type === 'APP_PING') {
     if (sender.tab && sender.tab.id) {
-      appTabIds.add(sender.tab.id);
+      void saveAppTab(sender.tab.id, sender.tab.url);
     }
-    chrome.tabs.query({ url: 'https://www.netflix.com/*' }, (tabs) => {
-      const watchTab = tabs.find((t) => (t.url || '').includes('/watch/')) || tabs[0];
+    chrome.tabs.query({ url: NETFLIX_QUERY }, (tabs) => {
+      const list = tabs || [];
+      const watchTab = list.find((t) => (t.url || '').includes('/watch/')) || list[0];
       sendResponse({
         ok: true,
-        version: '1.0.0',
-        netflixOpen: tabs.length > 0,
+        version: '1.2.0',
+        netflixOpen: list.length > 0,
+        netflixWatchOpen: Boolean(watchTab && (watchTab.url || '').includes('/watch/')),
         netflixUrl: watchTab ? watchTab.url : null,
       });
     });
     return true;
   }
 
+  if (msg.type === 'POPUP_GET_STATUS') {
+    Promise.all([findAppTabs(), chrome.tabs.query({ url: NETFLIX_QUERY })]).then(([appTabs, netflixTabs]) => {
+      const nList = netflixTabs || [];
+      const watchTab = nList.find((t) => (t.url || '').includes('/watch/'));
+      sendResponse({
+        appOpen: appTabs.length > 0,
+        netflixOpen: nList.length > 0,
+        netflixWatchOpen: Boolean(watchTab),
+      });
+    });
+    return true;
+  }
+
+  if (msg.type === 'POPUP_FOCUS_OR_OPEN_APP') {
+    Promise.all([findAppTabs(), getStoredAppIds()]).then(([appTabs, stored]) => {
+      const target = appTabs[0];
+      if (target && target.id) {
+        chrome.tabs.update(target.id, { active: true });
+        if (typeof target.windowId === 'number') {
+          chrome.windows.update(target.windowId, { focused: true }).catch(() => {});
+        }
+      } else if (stored.lastAppUrl) {
+        chrome.tabs.create({ url: stored.lastAppUrl });
+      }
+      sendResponse({ ok: true });
+    });
+    return true;
+  }
+
+  if (msg.type === 'POPUP_FOCUS_OR_OPEN_NETFLIX') {
+    chrome.tabs.query({ url: NETFLIX_QUERY }, (tabs) => {
+      const list = tabs || [];
+      const watchTab = list.find((t) => (t.url || '').includes('/watch/')) || list[0];
+      if (watchTab && watchTab.id) {
+        chrome.tabs.update(watchTab.id, { active: true });
+        if (typeof watchTab.windowId === 'number') {
+          chrome.windows.update(watchTab.windowId, { focused: true }).catch(() => {});
+        }
+      } else {
+        chrome.tabs.create({ url: 'https://www.netflix.com' });
+      }
+      sendResponse({ ok: true });
+    });
+    return true;
+  }
+
   if (msg.type === 'APP_SYNC_CMD') {
     if (sender.tab && sender.tab.id) {
-      appTabIds.add(sender.tab.id);
+      void saveAppTab(sender.tab.id, sender.tab.url);
     }
     sendToNetflixTabs({ type: 'EXT_SYNC_CMD', command: msg.command });
     return false;
   }
 
+  if (msg.type === 'APP_OVERLAY_STATE') {
+    if (sender.tab && sender.tab.id) {
+      void saveAppTab(sender.tab.id, sender.tab.url);
+    }
+    sendToNetflixTabs({ type: 'EXT_OVERLAY_STATE', state: msg.state });
+    return false;
+  }
+
+  if (msg.type === 'APP_REACTION') {
+    if (sender.tab && sender.tab.id) {
+      void saveAppTab(sender.tab.id, sender.tab.url);
+    }
+    sendToNetflixTabs({ type: 'EXT_REACTION', reaction: msg.reaction });
+    return false;
+  }
+
+  if (msg.type === 'APP_FOCUS_NETFLIX') {
+    chrome.tabs.query({ url: NETFLIX_QUERY }, (tabs) => {
+      const list = tabs || [];
+      const watchTab = list.find((t) => (t.url || '').includes('/watch/')) || list[0];
+      if (watchTab && watchTab.id) {
+        chrome.tabs.update(watchTab.id, { active: true });
+        if (typeof watchTab.windowId === 'number') {
+          chrome.windows.update(watchTab.windowId, { focused: true }).catch(() => {});
+        }
+      } else {
+        chrome.tabs.create({ url: 'https://www.netflix.com' });
+      }
+    });
+    return false;
+  }
+
   if (msg.type === 'NETFLIX_EVENT') {
-    broadcastToApps({ type: 'EXT_NETFLIX_EVENT', event: msg.event });
+    void broadcastToApps({ type: 'EXT_NETFLIX_EVENT', event: msg.event });
+    return false;
+  }
+
+  if (msg.type === 'NETFLIX_CHAT_SEND') {
+    void broadcastToApps({ type: 'EXT_CHAT_SEND', text: msg.text });
+    return false;
+  }
+
+  if (msg.type === 'NETFLIX_REACTION_SEND') {
+    void broadcastToApps({ type: 'EXT_REACTION_SEND', emoji: msg.emoji });
+    return false;
+  }
+
+  if (msg.type === 'NETFLIX_FOCUS_APP') {
+    findAppTabs().then((tabs) => {
+      const target = tabs[0];
+      if (target && target.id) {
+        chrome.tabs.update(target.id, { active: true });
+        if (typeof target.windowId === 'number') {
+          chrome.windows.update(target.windowId, { focused: true }).catch(() => {});
+        }
+      }
+    });
     return false;
   }
 

@@ -142,7 +142,7 @@ export type DataChannelPacket =
       seq: number;
       senderId: string;
       senderName: string;
-      action: 'play' | 'pause' | 'seek' | 'rate' | 'heartbeat';
+      action: 'play' | 'pause' | 'seek' | 'rate' | 'heartbeat' | 'cue';
     }
   | {
       type: 'chat:msg';

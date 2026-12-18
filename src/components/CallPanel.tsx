@@ -18,14 +18,21 @@ interface CallTileProps {
 const CallTile: React.FC<CallTileProps> = ({ participant }) => {
   const videoElRef = useRef<HTMLVideoElement | null>(null);
   const [audioBlocked, setAudioBlocked] = useState(false);
+  const [micSpeaking, setMicSpeaking] = useState(false);
+
+  const trackCount = participant.stream ? participant.stream.getTracks().length : 0;
 
   useEffect(() => {
     const el = videoElRef.current;
+    const stream = participant.stream;
     if (!el) return;
-    if (participant.stream) {
-      if (el.srcObject !== participant.stream) {
-        el.srcObject = participant.stream;
+
+    const tryPlay = () => {
+      if (!stream) return;
+      if (el.srcObject !== stream) {
+        el.srcObject = stream;
       }
+      el.muted = Boolean(participant.isSelf);
       el.play().catch((err) => {
         if (!participant.isSelf && err && err.name === 'NotAllowedError') {
           el.muted = true;
@@ -33,10 +40,65 @@ const CallTile: React.FC<CallTileProps> = ({ participant }) => {
           void el.play().catch(() => {});
         }
       });
+    };
+
+    if (stream) {
+      tryPlay();
+      stream.addEventListener('addtrack', tryPlay);
+      return () => stream.removeEventListener('addtrack', tryPlay);
     } else {
       el.srcObject = null;
     }
-  }, [participant.isSelf, participant.stream]);
+  }, [participant.isSelf, participant.stream, trackCount]);
+
+  // Real Web Audio input level detector so user can verify their microphone is picking up voice
+  useEffect(() => {
+    if (!participant.stream || !participant.micOn) {
+      setMicSpeaking(false);
+      return;
+    }
+    const audioTracks = participant.stream.getAudioTracks();
+    if (audioTracks.length === 0) {
+      setMicSpeaking(false);
+      return;
+    }
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+
+    let rafId = 0;
+    let ctx: AudioContext | null = null;
+    try {
+      ctx = new AudioCtx();
+      if (ctx.state === 'suspended') {
+        void ctx.resume().catch(() => {});
+      }
+      const src = ctx.createMediaStreamSource(new MediaStream([audioTracks[0]]));
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 256;
+      src.connect(analyser);
+      const data = new Uint8Array(analyser.frequencyBinCount);
+
+      const sample = () => {
+        analyser.getByteFrequencyData(data);
+        let peak = 0;
+        for (let i = 0; i < data.length; i++) {
+          if (data[i] > peak) peak = data[i];
+        }
+        setMicSpeaking(peak > 18);
+        rafId = window.setTimeout(sample, 140);
+      };
+      sample();
+    } catch {
+      // ignore AudioContext restriction
+    }
+
+    return () => {
+      if (rafId) clearTimeout(rafId);
+      if (ctx) void ctx.close().catch(() => {});
+    };
+  }, [participant.micOn, participant.stream, trackCount]);
 
   const handleUnmuteRemote = () => {
     const el = videoElRef.current;
@@ -51,7 +113,12 @@ const CallTile: React.FC<CallTileProps> = ({ participant }) => {
     Boolean(participant.stream && participant.stream.getVideoTracks().length > 0);
 
   return (
-    <div className="relative aspect-video overflow-hidden rounded-lg border border-white/[0.08] bg-[#0B0C0E]">
+    <div
+      className={`relative aspect-video overflow-hidden rounded-lg border bg-[#0B0C0E] ${
+        micSpeaking ? 'border-[#34D399]' : 'border-white/[0.08]'
+      }`}
+    >
+      {/* Never use display:none (hidden) so iOS/iPadOS Safari keeps playing remote audio tracks */}
       <video
         ref={videoElRef}
         playsInline
@@ -60,7 +127,7 @@ const CallTile: React.FC<CallTileProps> = ({ participant }) => {
         muted={Boolean(participant.isSelf)}
         className={`h-full w-full object-cover ${
           participant.isSelf ? 'scale-x-[-1]' : ''
-        } ${hasLiveVideo ? 'block' : 'hidden'}`}
+        } ${hasLiveVideo ? 'opacity-100' : 'opacity-0 pointer-events-none absolute inset-0'}`}
       />
 
       {!hasLiveVideo && (
@@ -82,7 +149,7 @@ const CallTile: React.FC<CallTileProps> = ({ participant }) => {
           className="absolute inset-x-2 top-2 z-10 inline-flex items-center justify-center gap-1 rounded bg-[#E5A93B] px-2 py-1 text-[11px] font-semibold text-[#0B0C0E] cursor-pointer"
         >
           <Volume2 className="h-3 w-3" />
-          <span>Tap to hear</span>
+          <span>Tap to hear voice</span>
         </button>
       )}
 
@@ -90,9 +157,9 @@ const CallTile: React.FC<CallTileProps> = ({ participant }) => {
         <span className="font-medium text-[#F4F4F5] truncate">
           {participant.isSelf ? `${participant.name} (You)` : participant.name}
         </span>
-        <span className="shrink-0 text-[#9CA3AF]">
+        <span className="inline-flex items-center gap-1 shrink-0 text-[#9CA3AF]">
           {participant.micOn ? (
-            <Mic className="h-3 w-3 text-[#34D399]" />
+            <Mic className={`h-3 w-3 ${micSpeaking ? 'text-[#34D399]' : 'text-[#F4F4F5]'}`} />
           ) : (
             <MicOff className="h-3 w-3 text-[#FCA5A5]" />
           )}

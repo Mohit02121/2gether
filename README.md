@@ -23,9 +23,9 @@ A **zero-server, peer-to-peer (P2P) WebRTC watch party** web application with re
 
 ### 1.3 Cross-Platform Media Modes
 - **YouTube URL:** Paste any YouTube link (`youtube.com/watch`, `youtu.be/`, `shorts/`, `live/`) to play and sync play, pause, seek, and speed via the official iframe player API.
-- **Netflix Watch Party:** Paste any Netflix watch/title link (`netflix.com/watch/...` or choose **Netflix Party**). Because Netflix blocks `<iframe>` embedding via DRM/`X-Frame-Options`, sync using either:
-  1. **Included Serverless Netflix Sync Bridge Extension** (click **Download Extension (.zip)** inside the app, unzip, and **Load unpacked** in `chrome://extensions` — syncs play, pause, seek, and speed between everyone's real `netflix.com` tabs in full quality over WebRTC), or
-  2. **Broadcast Netflix Tab** (Host turns off browser Graphics/Hardware Acceleration and shares the Netflix tab + audio so mobile guests can watch without any extension).
+- **Netflix Watch Party (iPad & Cross-Device):** Paste any Netflix watch/title link (`netflix.com/watch/...`) or choose **Netflix Party**. Zero browser extensions required:
+  1. **iPad App 3-2-1 Sync Cue:** Open the native Netflix app in iPad Split View (or PiP) alongside Teleparty Plus, set a start timestamp (`00:00`), and trigger a synchronized `3 · 2 · 1 · GO!` audible beep countdown + live party clock & pause/seek cues across all devices.
+  2. **Broadcast Netflix Tab to iPad:** A desktop Host turns off browser Graphics Acceleration and shares the Netflix tab + audio so iPad/mobile guests watch directly inside Teleparty Plus alongside Chat and Video Call.
 - **Direct Video URL:** Load any CORS-enabled `.mp4` or `.webm` stream URL (automatically announced to peers).
 - **Local Video File:** Select a video from phone or laptop storage (`<input type="file" accept="video/*">`); peers can either sync timestamps on matching local files or, on browsers supporting `captureStream()`, the host can stream the video directly over WebRTC.
 - **Screen / Tab Broadcast (`getDisplayMedia`):** Desktop hosts can share a browser tab or window with audio; active peer connections renegotiate automatically over the open `RTCDataChannel`.
