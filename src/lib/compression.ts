@@ -69,12 +69,20 @@ export async function encodeSignalToken(payload: SignalEnvelope): Promise<string
 }
 
 export async function decodeSignalToken(rawInput: string): Promise<SignalEnvelope> {
-  let token = rawInput.trim();
+  const trimmed = rawInput.trim();
+  let token = trimmed;
 
   // Support pasting a full invite URL containing #join=...
-  const hashMatch = token.match(/#join=([^\s&]+)/);
+  const hashMatch = trimmed.match(/#join=([^\s&]+)/);
   if (hashMatch?.[1]) {
     token = decodeURIComponent(hashMatch[1]);
+  }
+
+  // Extract TP1:/TP0: token even if wrapped in share text or accidental line breaks
+  const compact = token.replace(/\s+/g, '');
+  const tokenMatch = compact.match(/(TP[01]:[A-Za-z0-9_-]+)/);
+  if (tokenMatch?.[1]) {
+    token = tokenMatch[1];
   }
 
   let jsonText = '';

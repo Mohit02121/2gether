@@ -466,6 +466,11 @@ export const ConnectModal: React.FC<ConnectModalProps> = ({
                           </div>
                         </>
                       )}
+                      {slot.status === 'failed' && slot.error && (
+                        <div className="rounded border border-[#DC2626]/40 bg-[#DC2626]/10 px-3 py-2 text-xs text-[#FCA5A5]">
+                          {slot.error}
+                        </div>
+                      )}
                     </div>
                   ))}
                 </div>
@@ -528,21 +533,31 @@ export const ConnectModal: React.FC<ConnectModalProps> = ({
               </form>
 
               {guestReturnToken && (
-                <div className="rounded-lg border border-white/[0.08] bg-[#0B0C0E] p-4 space-y-3">
+                <div className="rounded-lg border border-[#E5A93B]/35 bg-[#0B0C0E] p-4 space-y-3">
                   <div className="flex items-center justify-between gap-2 text-xs">
-                    <span className="font-semibold text-[#F4F4F5]">
-                      2. Send this Return Code back to the Host
+                    <span className="font-semibold text-[#E5A93B]">
+                      2. Almost done — send this Return Code back to the Host
                     </span>
                     <span
                       className={
-                        guestConnectionState === 'connected' ? 'text-[#34D399]' : 'text-[#E5A93B]'
+                        guestConnectionState === 'connected'
+                          ? 'text-[#34D399]'
+                          : guestConnectionState === 'failed'
+                            ? 'text-[#FCA5A5]'
+                            : 'text-[#E5A93B]'
                       }
                     >
                       {guestConnectionState === 'connected'
                         ? 'Connected!'
-                        : 'Waiting for host to paste code'}
+                        : guestConnectionState === 'failed'
+                          ? 'Connection failed (check Wi-Fi/NAT)'
+                          : 'Waiting for host to paste code'}
                     </span>
                   </div>
+
+                  <p className="text-xs text-[#9CA3AF]">
+                    Because there is no central server, the Host must paste this Return Code into their screen to complete the direct peer-to-peer connection.
+                  </p>
 
                   <textarea
                     readOnly
