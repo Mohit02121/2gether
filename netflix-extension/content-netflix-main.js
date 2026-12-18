@@ -2,10 +2,12 @@
   let activeVideo = null;
   let suppressUntil = 0;
   let lastEmitAt = 0;
+  let lastUrl = window.location.href;
 
   function getNetflixPlayer() {
     try {
-      const api = window.netflix &&
+      const api =
+        window.netflix &&
         window.netflix.appContext &&
         window.netflix.appContext.state &&
         window.netflix.appContext.state.playerApp &&
@@ -34,34 +36,46 @@
     }
   }
 
-  function emitEvent(action, overridePlaying) {
+  function getSnapshot(overridePlaying) {
     const video = activeVideo || document.querySelector('video');
-    if (!video) return;
     const player = getNetflixPlayer();
-    const isPlaying = typeof overridePlaying === 'boolean'
-      ? overridePlaying
-      : player && typeof player.isPlaying === 'function'
-        ? Boolean(player.isPlaying())
-        : !video.paused;
-    const currentTime = player && typeof player.getCurrentTime === 'function'
-      ? Number(player.getCurrentTime()) / 1000
-      : Number(video.currentTime || 0);
-    const playbackRate = Number(video.playbackRate || 1);
-    const duration = Number(video.duration || 0);
+    const isPlaying =
+      typeof overridePlaying === 'boolean'
+        ? overridePlaying
+        : player && typeof player.isPlaying === 'function'
+          ? Boolean(player.isPlaying())
+          : video
+            ? !video.paused
+            : false;
+    const currentTime =
+      player && typeof player.getCurrentTime === 'function'
+        ? Number(player.getCurrentTime()) / 1000
+        : Number(video ? video.currentTime || 0 : 0);
+    const duration =
+      player && typeof player.getDuration === 'function' && Number(player.getDuration()) > 0
+        ? Number(player.getDuration()) / 1000
+        : Number(video && Number.isFinite(video.duration) ? video.duration : 0);
+    const playbackRate = Number(video ? video.playbackRate || 1 : 1);
 
+    return {
+      isPlaying,
+      currentTime: Number.isFinite(currentTime) ? currentTime : 0,
+      duration: Number.isFinite(duration) ? duration : 0,
+      playbackRate: Number.isFinite(playbackRate) ? playbackRate : 1,
+      title: getTitle(),
+      url: window.location.href,
+      hasVideo: Boolean(video),
+    };
+  }
+
+  function emitEvent(action, overridePlaying) {
+    const snap = getSnapshot(overridePlaying);
+    if (!snap.hasVideo && action !== 'tick') return;
     window.postMessage(
       {
         channel: 'tp-netflix-main',
         dir: 'main-to-iso',
-        event: {
-          action,
-          isPlaying,
-          currentTime,
-          duration,
-          playbackRate,
-          title: getTitle(),
-          url: window.location.href,
-        },
+        event: Object.assign({ action }, snap),
       },
       '*'
     );
@@ -89,7 +103,7 @@
     };
     const onTimeUpdate = () => {
       const now = performance.now();
-      if (now - lastEmitAt > 1000) {
+      if (now - lastEmitAt > 800) {
         lastEmitAt = now;
         emitEvent('tick');
       }
@@ -103,20 +117,18 @@
     emitEvent('tick');
   }
 
-  window.addEventListener('message', (ev) => {
-    if (ev.source !== window || !ev.data || ev.data.channel !== 'tp-netflix-main') return;
-    if (ev.data.dir !== 'iso-to-main') return;
-    const cmd = ev.data.command;
-    if (!cmd) return;
-
+  function applyCommand(cmd, allowEmit) {
     const video = activeVideo || document.querySelector('video');
     const player = getNetflixPlayer();
-    suppressUntil = performance.now() + 1400;
+    if (!allowEmit) {
+      suppressUntil = performance.now() + 1400;
+    }
 
     if (typeof cmd.currentTime === 'number' && Number.isFinite(cmd.currentTime)) {
-      const currentSec = player && typeof player.getCurrentTime === 'function'
-        ? Number(player.getCurrentTime()) / 1000
-        : Number(video ? video.currentTime : 0);
+      const currentSec =
+        player && typeof player.getCurrentTime === 'function'
+          ? Number(player.getCurrentTime()) / 1000
+          : Number(video ? video.currentTime : 0);
 
       if (cmd.action === 'seek' || Math.abs(currentSec - cmd.currentTime) > 0.75) {
         if (player && typeof player.seek === 'function') {
@@ -127,7 +139,11 @@
       }
     }
 
-    if (typeof cmd.playbackRate === 'number' && video && Math.abs(video.playbackRate - cmd.playbackRate) > 0.01) {
+    if (
+      typeof cmd.playbackRate === 'number' &&
+      video &&
+      Math.abs(video.playbackRate - cmd.playbackRate) > 0.01
+    ) {
       video.playbackRate = cmd.playbackRate;
     }
 
@@ -148,6 +164,28 @@
         video.pause();
       }
     }
+  }
+
+  window.addEventListener('message', (ev) => {
+    if (ev.source !== window || !ev.data || ev.data.channel !== 'tp-netflix-main') return;
+    if (ev.data.dir !== 'iso-to-main') return;
+
+    if (ev.data.type === 'REQUEST_SNAPSHOT') {
+      emitEvent('tick');
+      return;
+    }
+
+    if (ev.data.type === 'LOCAL_CMD' && ev.data.command) {
+      applyCommand(ev.data.command, true);
+      window.setTimeout(() => {
+        emitEvent(ev.data.command.action || 'tick', ev.data.command.isPlaying);
+      }, 120);
+      return;
+    }
+
+    if (ev.data.command) {
+      applyCommand(ev.data.command, false);
+    }
   });
 
   setInterval(() => {
@@ -155,5 +193,11 @@
     if (v && v !== activeVideo) {
       bindVideo(v);
     }
-  }, 900);
+    if (window.location.href !== lastUrl) {
+      lastUrl = window.location.href;
+      if (window.location.pathname.includes('/watch/')) {
+        emitEvent('tick');
+      }
+    }
+  }, 800);
 })();

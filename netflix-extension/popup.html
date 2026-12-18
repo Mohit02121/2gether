@@ -64,31 +64,36 @@
       .warn {
         color: #e5a93b;
       }
-      .actions {
+      .toggle-btn {
         margin-top: 12px;
+        width: 100%;
+        background: #e5a93b;
+        color: #0b0c0e;
+        border: none;
+        border-radius: 8px;
+        padding: 10px 12px;
+        font-size: 12px;
+        font-weight: 700;
+        cursor: pointer;
+      }
+      .toggle-btn:hover {
+        background: #ebb754;
+      }
+      .actions {
+        margin-top: 8px;
         display: grid;
         grid-template-columns: 1fr 1fr;
         gap: 8px;
-      }
-      button {
-        border: none;
-        border-radius: 8px;
-        padding: 9px 10px;
-        font-size: 12px;
-        font-weight: 600;
-        cursor: pointer;
-      }
-      .btn-primary {
-        background: #e5a93b;
-        color: #0b0c0e;
-      }
-      .btn-primary:hover {
-        background: #ebb754;
       }
       .btn-secondary {
         background: rgba(255, 255, 255, 0.08);
         color: #f4f4f5;
         border: 1px solid rgba(255, 255, 255, 0.12);
+        border-radius: 8px;
+        padding: 8px 10px;
+        font-size: 12px;
+        font-weight: 600;
+        cursor: pointer;
       }
       .btn-secondary:hover {
         background: rgba(255, 255, 255, 0.14);
@@ -107,7 +112,7 @@
   <body>
     <div class="header">
       <div class="brand">Teleparty <span>Plus</span></div>
-      <div class="ver">Bridge v1.2.0</div>
+      <div class="ver">Bridge v1.3.0</div>
     </div>
 
     <div class="card">
@@ -121,14 +126,17 @@
       </div>
     </div>
 
+    <button type="button" class="toggle-btn" id="toggle-sidebar-btn">
+      Show / Hide Sidebar on Netflix
+    </button>
+
     <div class="actions">
-      <button type="button" class="btn-primary" id="focus-app-btn">Open Party Tab</button>
+      <button type="button" class="btn-secondary" id="focus-app-btn">Open Party Tab</button>
       <button type="button" class="btn-secondary" id="focus-netflix-btn">Open Netflix</button>
     </div>
 
     <div class="note">
-      <strong>Desktop Chrome/Edge:</strong> Keep both tabs open—Play, Pause, and Seek sync automatically.<br /><br />
-      <strong>iPad Users:</strong> iPad Chrome/Safari does not support browser extensions. Open Teleparty Plus directly on your iPad and use <strong>3-2-1 Sync Cue</strong> or watch your desktop Host's broadcast!
+      <strong>Inside Netflix:</strong> Open any movie (<code>/watch/...</code>) and the full Teleparty sidebar docks on the right side (even in fullscreen!). Start a party, copy the invite link, chat, and react without leaving Netflix.
     </div>
 
     <script src="popup.js"></script>

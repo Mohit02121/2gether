@@ -1,6 +1,7 @@
 (function () {
   const appStatusEl = document.getElementById('app-status');
   const netflixStatusEl = document.getElementById('netflix-status');
+  const toggleSidebarBtn = document.getElementById('toggle-sidebar-btn');
   const focusAppBtn = document.getElementById('focus-app-btn');
   const focusNetflixBtn = document.getElementById('focus-netflix-btn');
 
@@ -36,6 +37,14 @@
           netflixStatusEl.className = 'status warn';
         }
       }
+    });
+  }
+
+  if (toggleSidebarBtn) {
+    toggleSidebarBtn.addEventListener('click', () => {
+      chrome.runtime.sendMessage({ type: 'POPUP_TOGGLE_SIDEBAR' }, () => {
+        window.close();
+      });
     });
   }
 

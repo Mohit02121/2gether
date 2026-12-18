@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Teleparty Plus - Netflix Sync Bridge",
-  "version": "1.2.0",
-  "description": "Synchronizes Play, Pause, Seek, Speed, Live Chat, and Floating Reactions directly inside desktop Chrome/Edge Netflix with Teleparty Plus P2P rooms.",
+  "version": "1.3.0",
+  "description": "Adds a docked Teleparty-style watch party sidebar directly inside Netflix with real-time Play, Pause, Seek, Chat, Reactions, and Invite Links.",
   "permissions": ["tabs", "storage"],
   "host_permissions": ["https://*.netflix.com/*"],
   "action": {

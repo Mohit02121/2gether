@@ -56,6 +56,10 @@ export default function App() {
   }, [p2p]);
 
   const connectedPeerCount = p2p.peers.filter((p) => p.connectionState === 'connected').length || 1;
+  const activeInviteUrl =
+    p2p.inviteSlots.find((s) => s.status === 'waiting-answer')?.inviteUrl ||
+    p2p.inviteSlots[0]?.inviteUrl ||
+    '';
 
   return (
     <div id="top" className="min-h-screen bg-[#0B0C0E] text-[#F4F4F5] flex flex-col">
@@ -80,11 +84,22 @@ export default function App() {
             localBroadcastStream={p2p.localBroadcastStream}
             canControlPlayback={p2p.canControlPlayback}
             role={p2p.role}
+            roomActive={p2p.roomActive}
+            controlPolicy={p2p.controlPolicy}
+            peers={p2p.peers}
+            inviteUrl={activeInviteUrl}
             reactions={p2p.reactions}
             onEmitSync={p2p.emitVideoSync}
             remoteSyncCommand={p2p.remoteSyncCommand}
             onSendReaction={p2p.sendReaction}
             onSendChat={p2p.sendChatMessage}
+            onUpdateControlPolicy={p2p.updateControlPolicy}
+            onCreatePartyFromNetflix={async (url, title) => {
+              await p2p.loadVideoUrl(url, title || 'Netflix Watch Party');
+              if (!p2p.roomActive) {
+                await p2p.createPartyRoom(title || p2p.roomName);
+              }
+            }}
             roomName={p2p.roomName}
             peerCount={connectedPeerCount}
             messages={p2p.messages}

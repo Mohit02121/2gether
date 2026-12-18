@@ -24,7 +24,14 @@ import {
   X,
 } from 'lucide-react';
 import { downloadNetflixExtensionZip } from '../lib/netflixExtensionZip';
-import { ChatMessage, MediaDescriptor, PeerRole, ReactionBurst } from '../types/teleparty';
+import {
+  ChatMessage,
+  ControlPolicy,
+  MediaDescriptor,
+  PeerInfo,
+  PeerRole,
+  ReactionBurst,
+} from '../types/teleparty';
 
 interface VideoStageProps {
   videoRef: React.RefObject<HTMLVideoElement | null>;
@@ -33,6 +40,10 @@ interface VideoStageProps {
   localBroadcastStream: MediaStream | null;
   canControlPlayback: boolean;
   role: PeerRole;
+  roomActive?: boolean;
+  controlPolicy?: ControlPolicy;
+  peers?: PeerInfo[];
+  inviteUrl?: string;
   reactions: ReactionBurst[];
   messages?: ChatMessage[];
   roomName?: string;
@@ -50,6 +61,8 @@ interface VideoStageProps {
   } | null;
   onSendReaction: (emoji: string) => void;
   onSendChat?: (text: string) => void;
+  onCreatePartyFromNetflix?: (url: string, title?: string) => Promise<void>;
+  onUpdateControlPolicy?: (policy: ControlPolicy) => void;
   onLoadUrl: (url: string, title?: string) => Promise<void>;
   onLoadFile: (file: File) => Promise<void>;
   onStartScreenShare: () => Promise<void>;
@@ -97,6 +110,10 @@ export const VideoStage: React.FC<VideoStageProps> = ({
   localBroadcastStream,
   canControlPlayback,
   role,
+  roomActive = false,
+  controlPolicy = 'everyone',
+  peers = [],
+  inviteUrl = '',
   reactions,
   messages = [],
   roomName = 'Teleparty Plus',
@@ -105,6 +122,8 @@ export const VideoStage: React.FC<VideoStageProps> = ({
   remoteSyncCommand,
   onSendReaction,
   onSendChat,
+  onCreatePartyFromNetflix,
+  onUpdateControlPolicy,
   onLoadUrl,
   onLoadFile,
   onStartScreenShare,
@@ -270,6 +289,41 @@ export const VideoStage: React.FC<VideoStageProps> = ({
     startSyncCueCountdown(parsedTime);
   };
 
+  // Build and push full party state into the docked Netflix sidebar
+  const pushOverlayState = () => {
+    window.postMessage(
+      {
+        channel: 'tp-plus-bridge',
+        dir: 'app-to-ext',
+        type: 'OVERLAY_STATE',
+        state: {
+          roomName,
+          roomActive,
+          role,
+          controlPolicy,
+          peerCount,
+          inviteUrl,
+          peers: peers.map((p) => ({
+            id: p.id,
+            name: p.name,
+            color: p.color,
+            role: p.role,
+            connectionState: p.connectionState,
+            rttMs: p.rttMs,
+          })),
+          messages: messages.slice(-40).map((m) => ({
+            senderName: m.senderName,
+            senderColor: m.senderColor,
+            text: m.text,
+            timestamp: m.timestamp,
+            isSystem: m.isSystem,
+          })),
+        },
+      },
+      '*'
+    );
+  };
+
   // Mark document for Netflix Sync Bridge extension & listen to extension events
   useEffect(() => {
     document.documentElement.dataset.telepartyPlus = '1';
@@ -285,6 +339,13 @@ export const VideoStage: React.FC<VideoStageProps> = ({
       if (ev.data.type === 'BRIDGE_STATUS' && ev.data.status) {
         setNetflixExtConnected(true);
         setNetflixTabOpen(Boolean(ev.data.status.netflixOpen));
+        pushOverlayState();
+      }
+
+      if (ev.data.type === 'NETFLIX_REQUEST_STATE') {
+        setNetflixExtConnected(true);
+        setNetflixTabOpen(true);
+        pushOverlayState();
       }
 
       if (ev.data.type === 'NETFLIX_CHAT_SEND' && typeof ev.data.text === 'string' && onSendChat) {
@@ -293,6 +354,42 @@ export const VideoStage: React.FC<VideoStageProps> = ({
 
       if (ev.data.type === 'NETFLIX_REACTION_SEND' && typeof ev.data.emoji === 'string') {
         onSendReaction(ev.data.emoji);
+      }
+
+      if (ev.data.type === 'NETFLIX_POLICY_TOGGLE' && onUpdateControlPolicy) {
+        const nextPolicy = ev.data.controlPolicy === 'host-only' ? 'host-only' : 'everyone';
+        onUpdateControlPolicy(nextPolicy);
+      }
+
+      if (ev.data.type === 'NETFLIX_CREATE_PARTY') {
+        setNetflixExtConnected(true);
+        setNetflixTabOpen(true);
+        const url = typeof ev.data.url === 'string' && ev.data.url ? ev.data.url : 'https://www.netflix.com';
+        const title = typeof ev.data.title === 'string' ? ev.data.title : 'Netflix Watch Party';
+        if (onCreatePartyFromNetflix) {
+          void onCreatePartyFromNetflix(url, title);
+        } else {
+          void onLoadUrl(url, title);
+          onOpenConnect();
+        }
+      }
+
+      if (ev.data.type === 'NETFLIX_RESYNC') {
+        setNetflixExtConnected(true);
+        setNetflixTabOpen(true);
+        const targetTime = typeof ev.data.currentTime === 'number' ? ev.data.currentTime : currentTimeRef.current;
+        const targetPlaying = typeof ev.data.isPlaying === 'boolean' ? ev.data.isPlaying : false;
+        const targetRate = typeof ev.data.playbackRate === 'number' ? ev.data.playbackRate : playbackRateRef.current;
+        if (!isNetflix && typeof ev.data.url === 'string' && ev.data.url.includes('/watch/')) {
+          void onLoadUrl(ev.data.url, ev.data.title || 'Netflix Watch Party');
+        }
+        if (canControlPlayback) {
+          onEmitSync('seek', {
+            isPlaying: targetPlaying,
+            currentTime: targetTime,
+            playbackRate: targetRate,
+          });
+        }
       }
 
       if (ev.data.type === 'NETFLIX_EVENT' && ev.data.event) {
@@ -305,6 +402,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
           duration?: number;
           playbackRate?: number;
           title?: string;
+          url?: string;
         };
         if (evt.title && evt.title.trim()) {
           setNetflixDetectedTitle(evt.title.trim());
@@ -322,8 +420,19 @@ export const VideoStage: React.FC<VideoStageProps> = ({
           setPlaybackRate(evt.playbackRate);
         }
 
+        // Auto-activate Netflix mode if user presses play/pause/seek on Netflix while no media is loaded
         if (
-          isNetflix &&
+          media.mode === 'none' &&
+          evt.url &&
+          evt.url.includes('/watch/') &&
+          evt.action &&
+          evt.action !== 'tick'
+        ) {
+          void onLoadUrl(evt.url, evt.title || 'Netflix Watch Party');
+        }
+
+        if (
+          (isNetflix || (media.mode === 'none' && evt.url?.includes('/watch/'))) &&
           canControlPlayback &&
           evt.action &&
           evt.action !== 'tick' &&
@@ -341,36 +450,48 @@ export const VideoStage: React.FC<VideoStageProps> = ({
 
     window.addEventListener('message', onBridgeMessage);
     pingExtension();
-    const pingTimer = window.setInterval(pingExtension, isNetflix ? 2000 : 6000);
+    const pingTimer = window.setInterval(pingExtension, isNetflix ? 2000 : 5000);
 
     return () => {
       window.removeEventListener('message', onBridgeMessage);
       window.clearInterval(pingTimer);
     };
-  }, [canControlPlayback, isNetflix, onEmitSync, onSendChat, onSendReaction]);
+  }, [
+    canControlPlayback,
+    controlPolicy,
+    inviteUrl,
+    isNetflix,
+    media.mode,
+    messages,
+    onCreatePartyFromNetflix,
+    onEmitSync,
+    onLoadUrl,
+    onOpenConnect,
+    onSendChat,
+    onSendReaction,
+    onUpdateControlPolicy,
+    peerCount,
+    peers,
+    role,
+    roomActive,
+    roomName,
+  ]);
 
-  // Forward live room chat & peer count into Netflix HUD whenever extension is connected
+  // Forward live room chat, peer roster, invite link & status into Netflix sidebar whenever updated
   useEffect(() => {
     if (!netflixExtConnected) return;
-    window.postMessage(
-      {
-        channel: 'tp-plus-bridge',
-        dir: 'app-to-ext',
-        type: 'OVERLAY_STATE',
-        state: {
-          roomName,
-          peerCount,
-          messages: messages.slice(-25).map((m) => ({
-            senderName: m.senderName,
-            senderColor: m.senderColor,
-            text: m.text,
-            isSystem: m.isSystem,
-          })),
-        },
-      },
-      '*'
-    );
-  }, [messages, netflixExtConnected, peerCount, roomName]);
+    pushOverlayState();
+  }, [
+    controlPolicy,
+    inviteUrl,
+    messages,
+    netflixExtConnected,
+    peerCount,
+    peers,
+    role,
+    roomActive,
+    roomName,
+  ]);
 
   // Forward incoming emoji reactions directly onto the Netflix video tab HUD
   useEffect(() => {
