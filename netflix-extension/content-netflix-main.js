@@ -258,12 +258,71 @@
     }
   }
 
+  let ducked = false;
+  let savedVolume = null;
+  let savedPlayerVolume = null;
+  let duckRestoreTimer = null;
+
+  function applyAudioDuck(factor, durationMs) {
+    const video = activeVideo && document.contains(activeVideo) ? activeVideo : findBestVideo();
+    const player = getNetflixPlayer();
+    try {
+      if (!ducked) {
+        ducked = true;
+        if (video) {
+          savedVolume = video.volume;
+          video.volume = Math.max(0, Math.min(1, savedVolume * factor));
+        }
+        if (player && typeof player.getVolume === 'function' && typeof player.setVolume === 'function') {
+          savedPlayerVolume = Number(player.getVolume());
+          if (Number.isFinite(savedPlayerVolume)) {
+            player.setVolume(Math.max(0, Math.min(1, savedPlayerVolume * factor)));
+          }
+        }
+      }
+    } catch {
+      // ignore volume control restriction
+    }
+
+    if (duckRestoreTimer) clearTimeout(duckRestoreTimer);
+    duckRestoreTimer = setTimeout(() => {
+      try {
+        const v = activeVideo && document.contains(activeVideo) ? activeVideo : findBestVideo();
+        const p = getNetflixPlayer();
+        if (v && typeof savedVolume === 'number' && Number.isFinite(savedVolume)) {
+          v.volume = savedVolume;
+        }
+        if (
+          p &&
+          typeof p.setVolume === 'function' &&
+          typeof savedPlayerVolume === 'number' &&
+          Number.isFinite(savedPlayerVolume)
+        ) {
+          p.setVolume(savedPlayerVolume);
+        }
+      } catch {
+        // ignore
+      }
+      ducked = false;
+      savedVolume = null;
+      savedPlayerVolume = null;
+      duckRestoreTimer = null;
+    }, Math.max(300, Number(durationMs) || 1050));
+  }
+
   window.addEventListener('message', (ev) => {
     if (ev.source !== window || !ev.data || ev.data.channel !== 'tp-netflix-main') return;
     if (ev.data.dir !== 'iso-to-main') return;
 
     if (ev.data.type === 'REQUEST_SNAPSHOT') {
       emitEvent('tick');
+      return;
+    }
+
+    if (ev.data.type === 'DUCK_AUDIO') {
+      const factor = typeof ev.data.factor === 'number' ? ev.data.factor : 0.5;
+      const durationMs = typeof ev.data.durationMs === 'number' ? ev.data.durationMs : 1050;
+      applyAudioDuck(factor, durationMs);
       return;
     }
 

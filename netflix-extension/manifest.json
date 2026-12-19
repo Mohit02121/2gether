@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Teleparty Plus - Streaming Sync Bridge",
-  "version": "1.4.0",
-  "description": "Adds a docked Teleparty-style watch party sidebar inside Netflix, Amazon Prime Video, and Hotstar/JioHotstar with live Play, Pause, Seek, Chat notifications & sound, Reactions, and 8-digit Room Codes.",
+  "version": "1.5.0",
+  "description": "Adds a docked watch party sidebar and live draggable, resizable, minimizable video call cards directly inside Netflix, Amazon Prime Video, and Hotstar/JioHotstar with chat sound alerts and 8-digit Room Codes.",
   "permissions": ["tabs", "storage"],
   "host_permissions": [
     "https://*.netflix.com/*",

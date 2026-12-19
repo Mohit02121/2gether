@@ -3,16 +3,49 @@
     document.documentElement.dataset.telepartyPlus === '1' ||
     document.title.includes('Teleparty Plus');
 
+  let callPort = null;
+  let dead = false;
+
   function isContextValid() {
     try {
-      return Boolean(typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.id);
+      return !dead && Boolean(typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.id);
     } catch {
       return false;
     }
   }
 
   function cleanup() {
+    dead = true;
     window.removeEventListener('message', onWindowMessage);
+    if (callPort) {
+      try {
+        callPort.disconnect();
+      } catch {
+        // ignore
+      }
+      callPort = null;
+    }
+  }
+
+  function getCallPort() {
+    if (!isContextValid()) {
+      cleanup();
+      return null;
+    }
+    if (callPort) return callPort;
+    try {
+      callPort = chrome.runtime.connect({ name: 'tp-call-bridge' });
+      callPort.onDisconnect.addListener(() => {
+        callPort = null;
+        if (!isContextValid()) {
+          cleanup();
+        }
+      });
+      return callPort;
+    } catch {
+      cleanup();
+      return null;
+    }
   }
 
   function safeSend(payload, cb) {
@@ -34,6 +67,16 @@
       }
     } catch {
       cleanup();
+    }
+  }
+
+  function safePortPost(payload) {
+    const port = getCallPort();
+    if (!port) return;
+    try {
+      port.postMessage(payload);
+    } catch {
+      callPort = null;
     }
   }
 
@@ -65,6 +108,18 @@
       safeSend({ type: 'APP_REACTION', reaction: ev.data.reaction });
     } else if (ev.data.type === 'FOCUS_NETFLIX') {
       safeSend({ type: 'APP_FOCUS_NETFLIX' });
+    } else if (ev.data.type === 'CALL_STATE') {
+      safePortPost({
+        type: 'CALL_STATE',
+        isInCall: Boolean(ev.data.isInCall),
+        participants: Array.isArray(ev.data.participants) ? ev.data.participants : [],
+      });
+    } else if (ev.data.type === 'CALL_FRAME') {
+      safePortPost({
+        type: 'CALL_FRAME',
+        isInCall: Boolean(ev.data.isInCall),
+        participants: Array.isArray(ev.data.participants) ? ev.data.participants : [],
+      });
     }
   }
 
@@ -89,6 +144,8 @@
         postToApp({ type: 'NETFLIX_CREATE_PARTY', url: msg.url, title: msg.title });
       } else if (msg.type === 'EXT_POLICY_TOGGLE') {
         postToApp({ type: 'NETFLIX_POLICY_TOGGLE', controlPolicy: msg.controlPolicy });
+      } else if (msg.type === 'EXT_CALL_ACTION') {
+        postToApp({ type: 'NETFLIX_CALL_ACTION', action: msg.action });
       } else if (msg.type === 'EXT_RESYNC') {
         postToApp({
           type: 'NETFLIX_RESYNC',

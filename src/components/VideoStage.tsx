@@ -90,6 +90,8 @@ interface VideoStageProps {
   remoteCallParticipants?: CallParticipant[];
   onToggleMic?: () => void;
   onToggleCam?: () => Promise<void>;
+  onStartCall?: (withVideo: boolean) => Promise<void>;
+  onLeaveCall?: () => Promise<void>;
   callError?: string | null;
   onDismissCallError?: () => void;
   onToggleVideoCallQuick: () => void;
@@ -161,6 +163,8 @@ export const VideoStage: React.FC<VideoStageProps> = ({
   remoteCallParticipants = [],
   onToggleMic = () => {},
   onToggleCam = async () => {},
+  onStartCall,
+  onLeaveCall,
   callError,
   onDismissCallError,
   onToggleVideoCallQuick,
@@ -397,6 +401,21 @@ export const VideoStage: React.FC<VideoStageProps> = ({
         onUpdateControlPolicy(nextPolicy);
       }
 
+      if (ev.data.type === 'NETFLIX_CALL_ACTION' && typeof ev.data.action === 'string') {
+        const act = ev.data.action;
+        if (act === 'toggle-mic') {
+          onToggleMic();
+        } else if (act === 'toggle-cam') {
+          void onToggleCam();
+        } else if (act === 'join-video' && !isInCall && onStartCall) {
+          void onStartCall(true).catch(() => {});
+        } else if (act === 'join-voice' && !isInCall && onStartCall) {
+          void onStartCall(false).catch(() => {});
+        } else if (act === 'leave' && isInCall && onLeaveCall) {
+          void onLeaveCall();
+        }
+      }
+
       if (ev.data.type === 'NETFLIX_CREATE_PARTY') {
         setNetflixExtConnected(true);
         setNetflixTabOpen(true);
@@ -503,15 +522,20 @@ export const VideoStage: React.FC<VideoStageProps> = ({
     canControlPlayback,
     controlPolicy,
     inviteUrl,
+    isInCall,
     isNetflix,
     media.mode,
     messages,
     onCreatePartyFromNetflix,
     onEmitSync,
+    onLeaveCall,
     onLoadUrl,
     onOpenConnect,
     onSendChat,
     onSendReaction,
+    onStartCall,
+    onToggleCam,
+    onToggleMic,
     onUpdateControlPolicy,
     peerCount,
     peers,
@@ -556,6 +580,262 @@ export const VideoStage: React.FC<VideoStageProps> = ({
       '*'
     );
   }, [netflixExtConnected, reactions]);
+
+  // Keep latest call participants in a ref so the background Worker frame loop never restarts on every state tick
+  const bridgeCallStateRef = useRef<{
+    isInCall: boolean;
+    participants: CallParticipant[];
+  }>({ isInCall: false, participants: [] });
+
+  useEffect(() => {
+    const list: CallParticipant[] = [
+      ...(isInCall
+        ? [
+            {
+              peerId: selfId,
+              name: displayName,
+              color: selfColor,
+              camOn: isCamOn,
+              micOn: isMicOn,
+              active: true,
+              stream: localCallStream,
+              isSelf: true,
+            },
+          ]
+        : []),
+      ...remoteCallParticipants,
+    ];
+    bridgeCallStateRef.current = { isInCall, participants: list };
+
+    if (!netflixExtConnected) return;
+    window.postMessage(
+      {
+        channel: 'tp-plus-bridge',
+        dir: 'app-to-ext',
+        type: 'CALL_STATE',
+        isInCall,
+        participants: list.map((p) => ({
+          peerId: p.peerId,
+          name: p.name,
+          color: p.color,
+          camOn: p.camOn,
+          micOn: p.micOn,
+          isSelf: Boolean(p.isSelf),
+        })),
+      },
+      '*'
+    );
+  }, [
+    displayName,
+    isCamOn,
+    isInCall,
+    isMicOn,
+    localCallStream,
+    netflixExtConnected,
+    remoteCallParticipants,
+    selfColor,
+    selfId,
+  ]);
+
+  // Stream live compact JPEG frames (+ voice level) from Teleparty tab to the Netflix/Prime/Hotstar widget
+  // Uses a tiny Web Worker interval so Chrome does NOT throttle frames while the Teleparty tab is in the background
+  useEffect(() => {
+    if (!netflixExtConnected) return;
+    const hasParticipants = isInCall || remoteCallParticipants.length > 0;
+    if (!hasParticipants) return;
+
+    const canvas = document.createElement('canvas');
+    canvas.width = 240;
+    canvas.height = 135;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const videoMap = new Map<string, { el: HTMLVideoElement; stream: MediaStream | null }>();
+    const analyserMap = new Map<
+      string,
+      {
+        trackId: string;
+        audioCtx: AudioContext;
+        analyser: AnalyserNode;
+        data: Uint8Array<ArrayBuffer>;
+      }
+    >();
+
+    const cleanupParticipantResources = (activeIds: Set<string>) => {
+      for (const [id, entry] of videoMap.entries()) {
+        if (!activeIds.has(id)) {
+          entry.el.pause();
+          entry.el.srcObject = null;
+          videoMap.delete(id);
+        }
+      }
+      for (const [id, entry] of analyserMap.entries()) {
+        if (!activeIds.has(id)) {
+          void entry.audioCtx.close().catch(() => {});
+          analyserMap.delete(id);
+        }
+      }
+    };
+
+    const sampleSpeaking = (p: CallParticipant): boolean => {
+      if (!p.stream || !p.micOn) return false;
+      const track = p.stream.getAudioTracks()[0];
+      if (!track || track.readyState !== 'live') return false;
+      let entry = analyserMap.get(p.peerId);
+      if (!entry || entry.trackId !== track.id) {
+        if (entry) {
+          void entry.audioCtx.close().catch(() => {});
+        }
+        try {
+          const AudioCtx =
+            window.AudioContext ||
+            (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+          if (!AudioCtx) return false;
+          const audioCtx = new AudioCtx();
+          if (audioCtx.state === 'suspended') void audioCtx.resume().catch(() => {});
+          const src = audioCtx.createMediaStreamSource(new MediaStream([track]));
+          const analyser = audioCtx.createAnalyser();
+          analyser.fftSize = 256;
+          src.connect(analyser);
+          entry = {
+            trackId: track.id,
+            audioCtx,
+            analyser,
+            data: new Uint8Array(new ArrayBuffer(analyser.frequencyBinCount)),
+          };
+          analyserMap.set(p.peerId, entry);
+        } catch {
+          return false;
+        }
+      }
+      try {
+        entry.analyser.getByteFrequencyData(entry.data);
+        let peak = 0;
+        for (let i = 0; i < entry.data.length; i++) {
+          if (entry.data[i] > peak) peak = entry.data[i];
+        }
+        return peak > 18;
+      } catch {
+        return false;
+      }
+    };
+
+    const pumpFrames = () => {
+      const snap = bridgeCallStateRef.current;
+      const activeIds = new Set<string>();
+      const payload: Array<{
+        peerId: string;
+        name: string;
+        color: string;
+        camOn: boolean;
+        micOn: boolean;
+        isSelf: boolean;
+        speaking: boolean;
+        frame: string | null;
+      }> = [];
+
+      for (const p of snap.participants) {
+        activeIds.add(p.peerId);
+        let frame: string | null = null;
+        const hasVideoTrack =
+          p.camOn && Boolean(p.stream && p.stream.getVideoTracks().some((t) => t.readyState === 'live'));
+
+        if (hasVideoTrack && p.stream) {
+          let vEntry = videoMap.get(p.peerId);
+          if (!vEntry) {
+            const el = document.createElement('video');
+            el.muted = true;
+            el.playsInline = true;
+            el.autoplay = true;
+            vEntry = { el, stream: null };
+            videoMap.set(p.peerId, vEntry);
+          }
+          if (vEntry.stream !== p.stream) {
+            vEntry.stream = p.stream;
+            vEntry.el.srcObject = p.stream;
+            void vEntry.el.play().catch(() => {});
+          }
+          const el = vEntry.el;
+          if (el.readyState >= 2 && el.videoWidth > 0 && el.videoHeight > 0) {
+            try {
+              const targetRatio = canvas.width / canvas.height;
+              const srcRatio = el.videoWidth / el.videoHeight;
+              let sx = 0;
+              let sy = 0;
+              let sw = el.videoWidth;
+              let sh = el.videoHeight;
+              if (srcRatio > targetRatio) {
+                sw = el.videoHeight * targetRatio;
+                sx = (el.videoWidth - sw) / 2;
+              } else {
+                sh = el.videoWidth / targetRatio;
+                sy = (el.videoHeight - sh) / 2;
+              }
+              ctx.save();
+              if (p.isSelf) {
+                ctx.translate(canvas.width, 0);
+                ctx.scale(-1, 1);
+              }
+              ctx.drawImage(el, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
+              ctx.restore();
+              frame = canvas.toDataURL('image/jpeg', 0.56);
+            } catch {
+              frame = null;
+            }
+          }
+        }
+
+        payload.push({
+          peerId: p.peerId,
+          name: p.name,
+          color: p.color,
+          camOn: hasVideoTrack,
+          micOn: p.micOn,
+          isSelf: Boolean(p.isSelf),
+          speaking: sampleSpeaking(p),
+          frame,
+        });
+      }
+
+      cleanupParticipantResources(activeIds);
+
+      window.postMessage(
+        {
+          channel: 'tp-plus-bridge',
+          dir: 'app-to-ext',
+          type: 'CALL_FRAME',
+          isInCall: snap.isInCall,
+          participants: payload,
+        },
+        '*'
+      );
+    };
+
+    pumpFrames();
+
+    let worker: Worker | null = null;
+    let workerUrl: string | null = null;
+    let fallbackTimer: number | null = null;
+
+    try {
+      const code = 'const id = setInterval(() => postMessage(1), 150); onmessage = () => clearInterval(id);';
+      workerUrl = URL.createObjectURL(new Blob([code], { type: 'application/javascript' }));
+      worker = new Worker(workerUrl);
+      worker.onmessage = pumpFrames;
+    } catch {
+      fallbackTimer = window.setInterval(pumpFrames, 160);
+    }
+
+    return () => {
+      if (worker) {
+        worker.postMessage('stop');
+        worker.terminate();
+      }
+      if (workerUrl) URL.revokeObjectURL(workerUrl);
+      if (fallbackTimer !== null) window.clearInterval(fallbackTimer);
+      cleanupParticipantResources(new Set());
+    };
+  }, [isInCall, netflixExtConnected, remoteCallParticipants.length]);
 
   // Tick local Netflix remote clock when in Sync Cue mode without extension
   useEffect(() => {

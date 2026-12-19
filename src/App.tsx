@@ -263,6 +263,8 @@ export default function App() {
             remoteCallParticipants={p2p.remoteCallParticipants}
             onToggleMic={p2p.toggleMicrophone}
             onToggleCam={p2p.toggleCamera}
+            onStartCall={p2p.startCall}
+            onLeaveCall={p2p.leaveCall}
             callError={p2p.callError}
             onDismissCallError={p2p.clearCallError}
             onToggleVideoCallQuick={() => {

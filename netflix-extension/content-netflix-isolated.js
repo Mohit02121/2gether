@@ -36,6 +36,22 @@
   let chatAudioCtx = null;
   function playChatChime() {
     if (!soundEnabled) return;
+    // Temporarily halve the movie/show volume while the notification chime plays
+    try {
+      window.postMessage(
+        {
+          channel: 'tp-netflix-main',
+          dir: 'iso-to-main',
+          type: 'DUCK_AUDIO',
+          factor: 0.5,
+          durationMs: 1050,
+        },
+        '*'
+      );
+    } catch {
+      // ignore
+    }
+
     try {
       const AudioCtx = window.AudioContext || window.webkitAudioContext;
       if (!AudioCtx) return;
@@ -46,21 +62,46 @@
         chatAudioCtx.resume().catch(() => {});
       }
       const now = chatAudioCtx.currentTime;
+      const master = chatAudioCtx.createGain();
+      master.gain.setValueAtTime(0.85, now);
+
+      const compressor = chatAudioCtx.createDynamicsCompressor();
+      compressor.threshold.setValueAtTime(-12, now);
+      compressor.knee.setValueAtTime(12, now);
+      compressor.ratio.setValueAtTime(8, now);
+      master.connect(compressor);
+      compressor.connect(chatAudioCtx.destination);
+
       [
-        { freq: 587.33, start: 0, dur: 0.14 },
-        { freq: 880, start: 0.1, dur: 0.22 },
+        { freq: 587.33, start: 0, dur: 0.22, gain: 0.55 },
+        { freq: 880.0, start: 0.14, dur: 0.28, gain: 0.65 },
+        { freq: 1174.66, start: 0.28, dur: 0.48, gain: 0.55 },
       ].forEach((note) => {
         const osc = chatAudioCtx.createOscillator();
+        const overtone = chatAudioCtx.createOscillator();
         const gain = chatAudioCtx.createGain();
-        osc.type = 'sine';
+        const overtoneGain = chatAudioCtx.createGain();
+
+        osc.type = 'triangle';
         osc.frequency.setValueAtTime(note.freq, now + note.start);
+        overtone.type = 'sine';
+        overtone.frequency.setValueAtTime(note.freq * 2, now + note.start);
+
         gain.gain.setValueAtTime(0.001, now + note.start);
-        gain.gain.exponentialRampToValueAtTime(0.09, now + note.start + 0.015);
+        gain.gain.exponentialRampToValueAtTime(note.gain, now + note.start + 0.018);
         gain.gain.exponentialRampToValueAtTime(0.001, now + note.start + note.dur);
+
+        overtoneGain.gain.setValueAtTime(0.22, now + note.start);
+
         osc.connect(gain);
-        gain.connect(chatAudioCtx.destination);
+        overtone.connect(overtoneGain);
+        overtoneGain.connect(gain);
+        gain.connect(master);
+
         osc.start(now + note.start);
-        osc.stop(now + note.start + note.dur + 0.02);
+        overtone.start(now + note.start);
+        osc.stop(now + note.start + note.dur + 0.03);
+        overtone.stop(now + note.start + note.dur + 0.03);
       });
     } catch {
       // ignore audio restriction
@@ -585,10 +626,140 @@
           font-size: 11px; color: #FFFFFF; font-weight: 600;
           text-shadow: 0 1px 4px rgba(0,0,0,0.9);
         }
+
+        /* Floating Draggable, Resizable, Minimizable Video Call Cards inside Streaming Page */
+        .call-min-dock {
+          position: absolute;
+          top: 14px;
+          left: 14px;
+          z-index: 40;
+          display: flex;
+          flex-wrap: wrap;
+          gap: 6px;
+          pointer-events: none;
+          max-width: calc(100% - 28px);
+        }
+        .call-min-pill {
+          pointer-events: auto;
+          display: inline-flex;
+          align-items: center;
+          gap: 6px;
+          padding: 5px 10px;
+          border-radius: 999px;
+          border: 1px solid rgba(255,255,255,0.22);
+          background: rgba(11,12,14,0.88);
+          color: #F4F4F5;
+          font-size: 11px;
+          font-weight: 600;
+          cursor: pointer;
+          box-shadow: 0 6px 18px rgba(0,0,0,0.55);
+          backdrop-filter: blur(8px);
+        }
+        .call-min-pill.speaking { border-color: #34D399; }
+        .call-min-dot {
+          width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0;
+        }
+        .call-card {
+          pointer-events: auto;
+          position: absolute;
+          border-radius: 10px;
+          overflow: hidden;
+          border: 1.5px solid rgba(255,255,255,0.2);
+          background: #0B0C0E;
+          box-shadow: 0 12px 32px rgba(0,0,0,0.68);
+          user-select: none;
+          touch-action: none;
+          aspect-ratio: 16 / 9;
+          min-width: 140px;
+          max-width: 460px;
+          z-index: 35;
+        }
+        .call-card.speaking {
+          border-color: #34D399;
+          box-shadow: 0 0 0 1px rgba(52,211,153,0.45), 0 12px 32px rgba(0,0,0,0.72);
+        }
+        .call-card-canvas {
+          width: 100%; height: 100%; display: block; object-fit: cover;
+        }
+        .call-card-canvas.hidden { opacity: 0; }
+        .call-card-avatar {
+          position: absolute; inset: 0;
+          display: flex; flex-direction: column; align-items: center; justify-content: center;
+          gap: 5px; background: #101217;
+        }
+        .call-card-avatar.hidden { display: none; }
+        .call-avatar-circle {
+          width: 40px; height: 40px; border-radius: 50%;
+          display: flex; align-items: center; justify-content: center;
+          font-size: 13px; font-weight: 800; color: #0B0C0E;
+        }
+        .call-avatar-sub { font-size: 10px; color: #9CA3AF; }
+        .call-card-drag {
+          position: absolute; inset: 0; cursor: grab; z-index: 2;
+        }
+        .call-card-drag:active { cursor: grabbing; }
+        .call-card-top {
+          position: absolute; top: 5px; right: 5px; z-index: 6;
+          display: flex; align-items: center; gap: 3px;
+        }
+        .call-ctrl-btn {
+          border: none;
+          background: rgba(11,12,14,0.78);
+          color: #F4F4F5;
+          border-radius: 5px;
+          padding: 3px 6px;
+          font-size: 10px;
+          font-weight: 700;
+          line-height: 1.2;
+          cursor: pointer;
+          backdrop-filter: blur(6px);
+        }
+        .call-ctrl-btn:hover { background: rgba(229,169,59,0.9); color: #0B0C0E; }
+        .call-ctrl-btn.danger:hover { background: #DC2626; color: #FFFFFF; }
+        .call-ctrl-btn.muted { background: rgba(220,38,38,0.85); color: #FFFFFF; }
+        .call-card-bar {
+          position: absolute; left: 0; right: 0; bottom: 0; z-index: 5;
+          display: flex; align-items: center; justify-content: space-between; gap: 4px;
+          padding: 14px 22px 5px 7px;
+          background: linear-gradient(to top, rgba(0,0,0,0.86), rgba(0,0,0,0.35), transparent);
+          font-size: 11px; color: #F4F4F5; pointer-events: none;
+        }
+        .call-card-name {
+          font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+          text-shadow: 0 1px 3px rgba(0,0,0,0.9);
+        }
+        .call-card-self-btns {
+          display: inline-flex; align-items: center; gap: 3px; pointer-events: auto;
+        }
+        .call-resize-grip {
+          position: absolute; right: 2px; bottom: 2px; z-index: 7;
+          width: 16px; height: 16px; cursor: nwse-resize;
+          display: flex; align-items: flex-end; justify-content: flex-end;
+          padding: 2px; color: rgba(255,255,255,0.72); font-size: 10px; line-height: 1;
+        }
+        .call-resize-grip:hover { color: #E5A93B; }
+
+        /* Compact call row inside sidebar */
+        .sb-call-row {
+          display: flex; align-items: center; justify-content: space-between; gap: 6px;
+          padding-top: 6px; border-top: 1px solid rgba(255,255,255,0.06);
+        }
+        .sb-call-label {
+          font-size: 11px; color: #9CA3AF; white-space: nowrap;
+        }
+        .sb-call-label.live { color: #34D399; font-weight: 600; }
+        .sb-call-actions { display: flex; align-items: center; gap: 4px; }
+        .btn-danger {
+          background: #DC2626; color: #FFFFFF; border: none;
+          border-radius: 7px; padding: 5px 8px;
+          font-size: 11px; font-weight: 700; cursor: pointer;
+        }
       </style>
 
       <div class="video-overlay-zone" id="video-zone">
         <div class="toast" id="toast"></div>
+        <div class="call-min-dock" id="call-min-dock"></div>
+        <div id="call-cards-layer"></div>
       </div>
 
       <button class="edge-tab hidden" id="edge-tab" type="button" title="Open Teleparty Plus Sidebar">
@@ -636,6 +807,17 @@
             <div class="sync-left">
               <button class="btn-ghost" id="resync-btn" type="button" title="Push your timestamp to everyone">Sync</button>
               <button class="btn-ghost" id="copy-invite-top-btn" type="button" style="display:none;">Copy Link</button>
+            </div>
+          </div>
+
+          <div class="sb-call-row" id="sb-call-row">
+            <span class="sb-call-label" id="sb-call-label">Video Call</span>
+            <div class="sb-call-actions" id="sb-call-actions">
+              <button class="btn-ghost" id="sb-join-video-btn" type="button">Cam</button>
+              <button class="btn-ghost" id="sb-join-voice-btn" type="button">Voice</button>
+              <button class="btn-ghost" id="sb-mic-btn" type="button" style="display:none;" title="Mute / Unmute">Mic</button>
+              <button class="btn-ghost" id="sb-cam-btn" type="button" style="display:none;" title="Camera On / Off">Cam</button>
+              <button class="btn-danger" id="sb-leave-btn" type="button" style="display:none;">Leave</button>
             </div>
           </div>
         </div>
@@ -726,6 +908,33 @@
     });
     shadow.getElementById('open-call-btn').addEventListener('click', () => {
       safeSendMessage({ type: 'NETFLIX_FOCUS_APP' });
+    });
+    shadow.getElementById('sb-join-video-btn').addEventListener('click', () => {
+      if (!appLinked) {
+        safeSendMessage({ type: 'NETFLIX_FOCUS_APP' });
+        showToast('Open Teleparty Plus tab to start a call');
+        return;
+      }
+      safeSendMessage({ type: 'NETFLIX_CALL_ACTION', action: 'join-video' });
+      showToast('Starting video call (allow mic/cam in Party tab if prompted)...');
+    });
+    shadow.getElementById('sb-join-voice-btn').addEventListener('click', () => {
+      if (!appLinked) {
+        safeSendMessage({ type: 'NETFLIX_FOCUS_APP' });
+        showToast('Open Teleparty Plus tab to start a call');
+        return;
+      }
+      safeSendMessage({ type: 'NETFLIX_CALL_ACTION', action: 'join-voice' });
+      showToast('Starting voice call...');
+    });
+    shadow.getElementById('sb-mic-btn').addEventListener('click', () => {
+      safeSendMessage({ type: 'NETFLIX_CALL_ACTION', action: 'toggle-mic' });
+    });
+    shadow.getElementById('sb-cam-btn').addEventListener('click', () => {
+      safeSendMessage({ type: 'NETFLIX_CALL_ACTION', action: 'toggle-cam' });
+    });
+    shadow.getElementById('sb-leave-btn').addEventListener('click', () => {
+      safeSendMessage({ type: 'NETFLIX_CALL_ACTION', action: 'leave' });
     });
     shadow.getElementById('start-party-btn').addEventListener('click', () => {
       const plat = detectPlatform();
@@ -1131,6 +1340,434 @@
     }
   }
 
+  // --- Floating Video Call Cards State & CSP-safe Canvas Frame Renderer ---
+  const SIZE_PRESETS = [170, 240, 340];
+  let callState = { isInCall: false, participants: [] };
+  const cardLayoutMap = new Map(); // peerId -> { x, y, width, minimized }
+  const cardDomMap = new Map(); // peerId -> { root, canvas, ctx, avatar, nameEl, micBtn, camBtn, pill }
+  let topCardZ = 36;
+  let streamPort = null;
+
+  function clampCardPos(x, y, width) {
+    const zoneW = Math.max(260, window.innerWidth - (sidebarOpen ? SIDEBAR_WIDTH : 0));
+    const zoneH = Math.max(200, window.innerHeight);
+    const height = Math.round((width * 9) / 16);
+    return {
+      x: Math.max(8, Math.min(Math.max(8, zoneW - width - 8), x)),
+      y: Math.max(8, Math.min(Math.max(8, zoneH - height - 8), y)),
+    };
+  }
+
+  function getOrCreateCardLayout(peerId, index) {
+    let layout = cardLayoutMap.get(peerId);
+    if (!layout) {
+      const width = 220;
+      const zoneW = Math.max(300, window.innerWidth - (sidebarOpen ? SIDEBAR_WIDTH : 0));
+      const height = Math.round((width * 9) / 16);
+      const startX = Math.max(12, zoneW - width - 16);
+      const startY = Math.max(12, 16 + index * (height + 12));
+      const clamped = clampCardPos(startX, startY, width);
+      layout = { x: clamped.x, y: clamped.y, width, minimized: false };
+      cardLayoutMap.set(peerId, layout);
+    }
+    return layout;
+  }
+
+  function drawFrameToCanvas(canvas, ctx, dataUrl) {
+    if (!dataUrl || typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/')) return;
+    try {
+      const commaIdx = dataUrl.indexOf(',');
+      if (commaIdx === -1) return;
+      const b64 = dataUrl.slice(commaIdx + 1);
+      const bin = atob(b64);
+      const len = bin.length;
+      const bytes = new Uint8Array(len);
+      for (let i = 0; i < len; i++) {
+        bytes[i] = bin.charCodeAt(i);
+      }
+      const blob = new Blob([bytes], { type: 'image/jpeg' });
+      if (typeof createImageBitmap === 'function') {
+        createImageBitmap(blob)
+          .then((bitmap) => {
+            try {
+              ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+            } catch {
+              // ignore
+            } finally {
+              if (typeof bitmap.close === 'function') bitmap.close();
+            }
+          })
+          .catch(() => {});
+      }
+    } catch {
+      // ignore malformed frame
+    }
+  }
+
+  function applyCardLayoutStyle(peerId) {
+    const dom = cardDomMap.get(peerId);
+    const layout = cardLayoutMap.get(peerId);
+    if (!dom || !layout) return;
+    const clamped = clampCardPos(layout.x, layout.y, layout.width);
+    layout.x = clamped.x;
+    layout.y = clamped.y;
+    dom.root.style.left = `${layout.x}px`;
+    dom.root.style.top = `${layout.y}px`;
+    dom.root.style.width = `${layout.width}px`;
+    dom.root.style.display = layout.minimized ? 'none' : 'block';
+    dom.pill.style.display = layout.minimized ? 'inline-flex' : 'none';
+  }
+
+  function createCallCardDom(p, index) {
+    const cardsLayer = shadow.getElementById('call-cards-layer');
+    const minDock = shadow.getElementById('call-min-dock');
+    if (!cardsLayer || !minDock) return null;
+
+    const layout = getOrCreateCardLayout(p.peerId, index);
+
+    // Minimized pill
+    const pill = document.createElement('button');
+    pill.type = 'button';
+    pill.className = 'call-min-pill';
+    pill.title = `Restore ${p.name || 'Watcher'}'s video card`;
+    const dot = document.createElement('span');
+    dot.className = 'call-min-dot';
+    dot.style.background = p.color || '#E5A93B';
+    const pText = document.createElement('span');
+    pText.textContent = p.isSelf ? 'You' : (p.name || 'Watcher').slice(0, 14);
+    const expandGlyph = document.createElement('span');
+    expandGlyph.textContent = '⤢';
+    expandGlyph.style.opacity = '0.75';
+    pill.appendChild(dot);
+    pill.appendChild(pText);
+    pill.appendChild(expandGlyph);
+    pill.addEventListener('click', () => {
+      const l = cardLayoutMap.get(p.peerId);
+      if (l) {
+        l.minimized = false;
+        dom.root.style.zIndex = String(++topCardZ);
+        applyCardLayoutStyle(p.peerId);
+      }
+    });
+    minDock.appendChild(pill);
+
+    // Floating card
+    const root = document.createElement('div');
+    root.className = 'call-card';
+    root.style.zIndex = String(++topCardZ);
+
+    const canvas = document.createElement('canvas');
+    canvas.className = 'call-card-canvas hidden';
+    canvas.width = 240;
+    canvas.height = 135;
+    const ctx = canvas.getContext('2d');
+
+    const avatar = document.createElement('div');
+    avatar.className = 'call-card-avatar';
+    const circle = document.createElement('div');
+    circle.className = 'call-avatar-circle';
+    circle.style.background = p.color || '#E5A93B';
+    circle.textContent = (p.name || '?').slice(0, 2).toUpperCase();
+    const sub = document.createElement('span');
+    sub.className = 'call-avatar-sub';
+    sub.textContent = 'Camera off';
+    avatar.appendChild(circle);
+    avatar.appendChild(sub);
+
+    const dragLayer = document.createElement('div');
+    dragLayer.className = 'call-card-drag';
+
+    const topCtrls = document.createElement('div');
+    topCtrls.className = 'call-card-top';
+
+    const sizeBtn = document.createElement('button');
+    sizeBtn.type = 'button';
+    sizeBtn.className = 'call-ctrl-btn';
+    sizeBtn.title = 'Cycle card size (S / M / L)';
+    sizeBtn.textContent = 'S/M/L';
+    sizeBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const l = cardLayoutMap.get(p.peerId);
+      if (!l) return;
+      const curIdx = SIZE_PRESETS.findIndex((s) => Math.abs(l.width - s) < 25);
+      l.width = SIZE_PRESETS[(curIdx + 1) % SIZE_PRESETS.length];
+      applyCardLayoutStyle(p.peerId);
+    });
+
+    const minBtn = document.createElement('button');
+    minBtn.type = 'button';
+    minBtn.className = 'call-ctrl-btn';
+    minBtn.title = 'Minimize card';
+    minBtn.textContent = '–';
+    minBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const l = cardLayoutMap.get(p.peerId);
+      if (!l) return;
+      l.minimized = true;
+      applyCardLayoutStyle(p.peerId);
+    });
+
+    topCtrls.appendChild(sizeBtn);
+    topCtrls.appendChild(minBtn);
+
+    const bar = document.createElement('div');
+    bar.className = 'call-card-bar';
+    const nameEl = document.createElement('span');
+    nameEl.className = 'call-card-name';
+    nameEl.textContent = p.isSelf ? `${p.name || 'You'} (You)` : p.name || 'Watcher';
+    bar.appendChild(nameEl);
+
+    let micBtn = null;
+    let camBtn = null;
+    if (p.isSelf) {
+      const selfBtns = document.createElement('div');
+      selfBtns.className = 'call-card-self-btns';
+
+      micBtn = document.createElement('button');
+      micBtn.type = 'button';
+      micBtn.className = 'call-ctrl-btn';
+      micBtn.title = 'Mute / Unmute Mic';
+      micBtn.textContent = p.micOn ? 'Mic' : 'Muted';
+      micBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        safeSendMessage({ type: 'NETFLIX_CALL_ACTION', action: 'toggle-mic' });
+      });
+
+      camBtn = document.createElement('button');
+      camBtn.type = 'button';
+      camBtn.className = 'call-ctrl-btn';
+      camBtn.title = 'Camera On / Off';
+      camBtn.textContent = p.camOn ? 'Cam' : 'No Cam';
+      camBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        safeSendMessage({ type: 'NETFLIX_CALL_ACTION', action: 'toggle-cam' });
+      });
+
+      const leaveBtn = document.createElement('button');
+      leaveBtn.type = 'button';
+      leaveBtn.className = 'call-ctrl-btn danger';
+      leaveBtn.title = 'Leave call';
+      leaveBtn.textContent = 'End';
+      leaveBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        safeSendMessage({ type: 'NETFLIX_CALL_ACTION', action: 'leave' });
+      });
+
+      selfBtns.appendChild(micBtn);
+      selfBtns.appendChild(camBtn);
+      selfBtns.appendChild(leaveBtn);
+      bar.appendChild(selfBtns);
+    }
+
+    const resizeGrip = document.createElement('div');
+    resizeGrip.className = 'call-resize-grip';
+    resizeGrip.title = 'Drag to resize card';
+    resizeGrip.textContent = '◢';
+
+    // Drag logic
+    let dragState = null;
+    dragLayer.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0 && e.pointerType === 'mouse') return;
+      e.preventDefault();
+      e.stopPropagation();
+      root.style.zIndex = String(++topCardZ);
+      const l = cardLayoutMap.get(p.peerId);
+      if (!l) return;
+      dragState = { startX: e.clientX, startY: e.clientY, origX: l.x, origY: l.y };
+      dragLayer.setPointerCapture(e.pointerId);
+    });
+    dragLayer.addEventListener('pointermove', (e) => {
+      if (!dragState) return;
+      const l = cardLayoutMap.get(p.peerId);
+      if (!l) return;
+      l.x = dragState.origX + (e.clientX - dragState.startX);
+      l.y = dragState.origY + (e.clientY - dragState.startY);
+      applyCardLayoutStyle(p.peerId);
+    });
+    dragLayer.addEventListener('pointerup', () => {
+      dragState = null;
+    });
+    dragLayer.addEventListener('pointercancel', () => {
+      dragState = null;
+    });
+
+    // Resize logic
+    let resizeState = null;
+    resizeGrip.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      root.style.zIndex = String(++topCardZ);
+      const l = cardLayoutMap.get(p.peerId);
+      if (!l) return;
+      resizeState = { startX: e.clientX, origW: l.width };
+      resizeGrip.setPointerCapture(e.pointerId);
+    });
+    resizeGrip.addEventListener('pointermove', (e) => {
+      if (!resizeState) return;
+      const l = cardLayoutMap.get(p.peerId);
+      if (!l) return;
+      l.width = Math.max(140, Math.min(460, resizeState.origW + (e.clientX - resizeState.startX)));
+      applyCardLayoutStyle(p.peerId);
+    });
+    resizeGrip.addEventListener('pointerup', () => {
+      resizeState = null;
+    });
+    resizeGrip.addEventListener('pointercancel', () => {
+      resizeState = null;
+    });
+
+    root.appendChild(canvas);
+    root.appendChild(avatar);
+    root.appendChild(dragLayer);
+    root.appendChild(topCtrls);
+    root.appendChild(bar);
+    root.appendChild(resizeGrip);
+    cardsLayer.appendChild(root);
+
+    const dom = { root, canvas, ctx, avatar, circle, nameEl, pill, pText, micBtn, camBtn };
+    cardDomMap.set(p.peerId, dom);
+    applyCardLayoutStyle(p.peerId);
+    return dom;
+  }
+
+  function clearCallCardsDom() {
+    for (const dom of cardDomMap.values()) {
+      try {
+        dom.root.remove();
+        dom.pill.remove();
+      } catch {
+        // ignore
+      }
+    }
+    cardDomMap.clear();
+  }
+
+  function renderCallCards(hasFrames) {
+    if (!shadow) return;
+    const list = Array.isArray(callState.participants) ? callState.participants : [];
+
+    // Update sidebar call row controls
+    const sbLabel = shadow.getElementById('sb-call-label');
+    const joinVideoBtn = shadow.getElementById('sb-join-video-btn');
+    const joinVoiceBtn = shadow.getElementById('sb-join-voice-btn');
+    const sbMicBtn = shadow.getElementById('sb-mic-btn');
+    const sbCamBtn = shadow.getElementById('sb-cam-btn');
+    const sbLeaveBtn = shadow.getElementById('sb-leave-btn');
+    const selfPart = list.find((p) => p.isSelf);
+
+    if (sbLabel) {
+      if (callState.isInCall) {
+        sbLabel.textContent = `In Call (${list.length})`;
+        sbLabel.className = 'sb-call-label live';
+      } else if (list.length > 0) {
+        sbLabel.textContent = `${list.length} in call`;
+        sbLabel.className = 'sb-call-label live';
+      } else {
+        sbLabel.textContent = 'Video Call';
+        sbLabel.className = 'sb-call-label';
+      }
+    }
+    if (joinVideoBtn) joinVideoBtn.style.display = callState.isInCall ? 'none' : 'inline-block';
+    if (joinVoiceBtn) joinVoiceBtn.style.display = callState.isInCall ? 'none' : 'inline-block';
+    if (sbMicBtn) {
+      sbMicBtn.style.display = callState.isInCall ? 'inline-block' : 'none';
+      if (selfPart) sbMicBtn.textContent = selfPart.micOn ? 'Mic' : 'Muted';
+    }
+    if (sbCamBtn) {
+      sbCamBtn.style.display = callState.isInCall ? 'inline-block' : 'none';
+      if (selfPart) sbCamBtn.textContent = selfPart.camOn ? 'Cam' : 'No Cam';
+    }
+    if (sbLeaveBtn) sbLeaveBtn.style.display = callState.isInCall ? 'inline-block' : 'none';
+
+    const activeIds = new Set();
+    list.forEach((p, idx) => {
+      activeIds.add(p.peerId);
+      let dom = cardDomMap.get(p.peerId);
+      if (!dom || !shadow.contains(dom.root)) {
+        if (dom) {
+          try {
+            dom.root.remove();
+            dom.pill.remove();
+          } catch {
+            // ignore
+          }
+          cardDomMap.delete(p.peerId);
+        }
+        dom = createCallCardDom(p, idx);
+      }
+      if (!dom) return;
+
+      dom.root.classList.toggle('speaking', Boolean(p.speaking));
+      dom.pill.classList.toggle('speaking', Boolean(p.speaking));
+      dom.nameEl.textContent = p.isSelf ? `${p.name || 'You'} (You)` : p.name || 'Watcher';
+      dom.pText.textContent = p.isSelf ? 'You' : (p.name || 'Watcher').slice(0, 14);
+      dom.circle.style.background = p.color || '#E5A93B';
+      dom.circle.textContent = (p.name || '?').slice(0, 2).toUpperCase();
+
+      if (dom.micBtn) {
+        dom.micBtn.textContent = p.micOn ? 'Mic' : 'Muted';
+        dom.micBtn.classList.toggle('muted', !p.micOn);
+      }
+      if (dom.camBtn) {
+        dom.camBtn.textContent = p.camOn ? 'Cam' : 'No Cam';
+        dom.camBtn.classList.toggle('muted', !p.camOn);
+      }
+
+      if (p.camOn && hasFrames && p.frame && dom.ctx) {
+        dom.canvas.classList.remove('hidden');
+        dom.avatar.classList.add('hidden');
+        drawFrameToCanvas(dom.canvas, dom.ctx, p.frame);
+      } else if (!p.camOn) {
+        dom.canvas.classList.add('hidden');
+        dom.avatar.classList.remove('hidden');
+      }
+    });
+
+    for (const [id, dom] of cardDomMap.entries()) {
+      if (!activeIds.has(id)) {
+        try {
+          dom.root.remove();
+          dom.pill.remove();
+        } catch {
+          // ignore
+        }
+        cardDomMap.delete(id);
+      }
+    }
+  }
+
+  function ensureStreamPort() {
+    if (!isContextValid() || streamPort) return;
+    try {
+      streamPort = chrome.runtime.connect({ name: 'tp-stream-bridge' });
+      streamPort.onMessage.addListener((msg) => {
+        if (!msg || typeof msg !== 'object') return;
+        if (msg.type === 'CALL_STATE' || msg.type === 'CALL_FRAME') {
+          appLinked = true;
+          callState = {
+            isInCall: Boolean(msg.isInCall),
+            participants: Array.isArray(msg.participants) ? msg.participants : [],
+          };
+          if (isWatchPage()) {
+            ensureOverlay();
+            renderCallCards(msg.type === 'CALL_FRAME');
+          }
+        }
+      });
+      streamPort.onDisconnect.addListener(() => {
+        streamPort = null;
+      });
+    } catch {
+      streamPort = null;
+    }
+  }
+
+  window.addEventListener('resize', () => {
+    for (const peerId of cardDomMap.keys()) {
+      applyCardLayoutStyle(peerId);
+    }
+  });
+
   window.addEventListener('message', (ev) => {
     if (ev.source !== window || !ev.data || ev.data.channel !== 'tp-netflix-main') return;
     if (ev.data.dir !== 'main-to-iso') return;
@@ -1145,6 +1782,7 @@
     if (overlayHost && isWatchPage()) {
       ensureOverlay();
       updateLayoutDocking();
+      renderCallCards(false);
     }
   });
 
@@ -1186,6 +1824,7 @@
     if (!isContextValid()) return;
     if (isWatchPage()) {
       ensureOverlay();
+      ensureStreamPort();
       updateLayoutDocking();
       if (!requestedInitialState) {
         requestedInitialState = true;
@@ -1195,8 +1834,12 @@
           '*'
         );
       }
+      if (callState.participants.length > 0 && cardDomMap.size === 0) {
+        renderCallCards(false);
+      }
     } else {
       requestedInitialState = false;
+      clearCallCardsDom();
       document.documentElement.classList.remove('tp-plus-docked', 'tp-plus-fullscreen');
       if (overlayHost && overlayHost.parentElement) {
         overlayHost.remove();

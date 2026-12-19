@@ -10,6 +10,76 @@ const STREAM_QUERY = [
 const STORAGE_KEY_APPS = 'tp_app_tab_ids';
 const STORAGE_KEY_LAST_URL = 'tp_last_app_url';
 
+const appCallPorts = new Set();
+const streamPorts = new Set();
+let lastCallState = { type: 'CALL_STATE', isInCall: false, participants: [] };
+
+function relayToStreamPorts(payload) {
+  for (const port of Array.from(streamPorts)) {
+    try {
+      port.postMessage(payload);
+    } catch {
+      streamPorts.delete(port);
+    }
+  }
+}
+
+chrome.runtime.onConnect.addListener((port) => {
+  if (port.name === 'tp-call-bridge') {
+    appCallPorts.add(port);
+    if (port.sender && port.sender.tab && port.sender.tab.id) {
+      void saveAppTab(port.sender.tab.id, port.sender.tab.url);
+    }
+    port.onMessage.addListener((msg) => {
+      if (!msg || typeof msg !== 'object') return;
+      if (msg.type === 'CALL_STATE') {
+        lastCallState = {
+          type: 'CALL_STATE',
+          isInCall: Boolean(msg.isInCall),
+          participants: Array.isArray(msg.participants) ? msg.participants : [],
+        };
+        relayToStreamPorts(lastCallState);
+      } else if (msg.type === 'CALL_FRAME') {
+        lastCallState = {
+          type: 'CALL_STATE',
+          isInCall: Boolean(msg.isInCall),
+          participants: Array.isArray(msg.participants)
+            ? msg.participants.map((p) => ({
+                peerId: p.peerId,
+                name: p.name,
+                color: p.color,
+                camOn: p.camOn,
+                micOn: p.micOn,
+                isSelf: p.isSelf,
+                speaking: p.speaking,
+              }))
+            : [],
+        };
+        if (streamPorts.size > 0) {
+          relayToStreamPorts(msg);
+        }
+      }
+    });
+    port.onDisconnect.addListener(() => {
+      appCallPorts.delete(port);
+      if (appCallPorts.size === 0) {
+        lastCallState = { type: 'CALL_STATE', isInCall: false, participants: [] };
+        relayToStreamPorts(lastCallState);
+      }
+    });
+  } else if (port.name === 'tp-stream-bridge') {
+    streamPorts.add(port);
+    try {
+      port.postMessage(lastCallState);
+    } catch {
+      streamPorts.delete(port);
+    }
+    port.onDisconnect.addListener(() => {
+      streamPorts.delete(port);
+    });
+  }
+});
+
 function isStreamingUrl(url) {
   if (!url || typeof url !== 'string') return false;
   const u = url.toLowerCase();
@@ -151,7 +221,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       const watchTab = list.find((t) => isStreamingWatchUrl(t.url || '')) || list[0];
       sendResponse({
         ok: true,
-        version: '1.4.0',
+        version: '1.5.0',
         netflixOpen: list.length > 0,
         netflixWatchOpen: Boolean(watchTab && isStreamingWatchUrl(watchTab.url || '')),
         netflixUrl: watchTab ? watchTab.url : null,
@@ -297,6 +367,14 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       playbackRate: msg.playbackRate,
       url: msg.url,
       title: msg.title,
+    });
+    return false;
+  }
+
+  if (msg.type === 'NETFLIX_CALL_ACTION') {
+    void broadcastToApps({
+      type: 'EXT_CALL_ACTION',
+      action: msg.action,
     });
     return false;
   }

@@ -23,28 +23,93 @@ export function unlockNotificationAudio(): void {
   getAudioContext();
 }
 
-/** Soft pleasant two-note chime for incoming chat messages. */
+/** Active ducking state so overlapping messages never leave video volume stuck at 50%. */
+const savedMediaVolumes = new WeakMap<HTMLMediaElement, number>();
+const duckedElements = new Set<HTMLMediaElement>();
+let restoreDuckTimer: number | null = null;
+
+function duckPageMedia(factor = 0.5, durationMs = 1050): void {
+  try {
+    const mediaList = Array.from(document.querySelectorAll('video, audio')) as HTMLMediaElement[];
+    for (const el of mediaList) {
+      if (el.muted || el.paused) continue;
+      if (!duckedElements.has(el)) {
+        savedMediaVolumes.set(el, el.volume);
+        duckedElements.add(el);
+        el.volume = Math.max(0, Math.min(1, el.volume * factor));
+      }
+    }
+    if (restoreDuckTimer !== null) {
+      window.clearTimeout(restoreDuckTimer);
+    }
+    restoreDuckTimer = window.setTimeout(() => {
+      for (const el of Array.from(duckedElements)) {
+        const orig = savedMediaVolumes.get(el);
+        if (typeof orig === 'number' && Number.isFinite(orig)) {
+          el.volume = orig;
+        }
+        savedMediaVolumes.delete(el);
+        duckedElements.delete(el);
+      }
+      restoreDuckTimer = null;
+    }, durationMs);
+  } catch {
+    // ignore media access errors
+  }
+}
+
+/** Loud, clear notification chime with automatic 50% ducking of show volume while playing. */
 export function playMessageChime(): void {
   const ctx = getAudioContext();
   if (!ctx) return;
+
+  duckPageMedia(0.5, 1050);
+
   try {
     const now = ctx.currentTime;
+    const master = ctx.createGain();
+    master.gain.setValueAtTime(0.85, now);
+
+    // Subtle limiter/compressor so the louder chime stays crisp without distortion
+    const compressor = ctx.createDynamicsCompressor();
+    compressor.threshold.setValueAtTime(-12, now);
+    compressor.knee.setValueAtTime(12, now);
+    compressor.ratio.setValueAtTime(8, now);
+    master.connect(compressor);
+    compressor.connect(ctx.destination);
+
     const notes = [
-      { freq: 587.33, start: 0, dur: 0.14 }, // D5
-      { freq: 880, start: 0.1, dur: 0.22 }, // A5
+      { freq: 587.33, start: 0, dur: 0.22, gain: 0.55 }, // D5
+      { freq: 880.0, start: 0.14, dur: 0.28, gain: 0.65 }, // A5
+      { freq: 1174.66, start: 0.28, dur: 0.48, gain: 0.55 }, // D6
     ];
+
     for (const note of notes) {
       const osc = ctx.createOscillator();
+      const overtone = ctx.createOscillator();
       const gain = ctx.createGain();
-      osc.type = 'sine';
+      const overtoneGain = ctx.createGain();
+
+      osc.type = 'triangle';
       osc.frequency.setValueAtTime(note.freq, now + note.start);
+      overtone.type = 'sine';
+      overtone.frequency.setValueAtTime(note.freq * 2, now + note.start);
+
       gain.gain.setValueAtTime(0.001, now + note.start);
-      gain.gain.exponentialRampToValueAtTime(0.09, now + note.start + 0.015);
+      gain.gain.exponentialRampToValueAtTime(note.gain, now + note.start + 0.018);
       gain.gain.exponentialRampToValueAtTime(0.001, now + note.start + note.dur);
+
+      overtoneGain.gain.setValueAtTime(0.22, now + note.start);
+
       osc.connect(gain);
-      gain.connect(ctx.destination);
+      overtone.connect(overtoneGain);
+      overtoneGain.connect(gain);
+      gain.connect(master);
+
       osc.start(now + note.start);
-      osc.stop(now + note.start + note.dur + 0.02);
+      overtone.start(now + note.start);
+      osc.stop(now + note.start + note.dur + 0.03);
+      overtone.stop(now + note.start + note.dur + 0.03);
     }
   } catch {
     // ignore Web Audio restriction
