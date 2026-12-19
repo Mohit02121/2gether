@@ -30,6 +30,12 @@ let restoreDuckTimer: number | null = null;
 
 function duckPageMedia(factor = 0.5, durationMs = 1050): void {
   try {
+    const androidBridge = (window as unknown as {
+      CowatchAndroid?: { duckMedia?: (factor: number, durationMs: number) => void };
+    }).CowatchAndroid;
+    if (androidBridge?.duckMedia) {
+      androidBridge.duckMedia(factor, durationMs);
+    }
     const mediaList = Array.from(document.querySelectorAll('video, audio')) as HTMLMediaElement[];
     for (const el of mediaList) {
       if (el.muted || el.paused) continue;
@@ -141,12 +147,38 @@ export function showBrowserChatNotification(
         if (first) notifiedBrowserMsgIds.delete(first);
       }
     }
-    const n = new Notification(`${senderName} · cowatch`, {
+    const title = `${senderName} · cowatch`;
+    const options: NotificationOptions = {
       body: text.slice(0, 120),
-      icon: '/assets/aistudio/cowatch_icon_fbd6f390.png',
+      icon: '/pwa-192x192.png',
       tag: msgId ? `cowatch-chat-${msgId}` : 'cowatch-chat',
-    });
-    window.setTimeout(() => n.close(), 4000);
+    };
+
+    const tryFallback = () => {
+      try {
+        const n = new Notification(title, options);
+        window.setTimeout(() => n.close(), 4000);
+      } catch {
+        // Android Chrome blocks direct new Notification() outside a service worker
+      }
+    };
+
+    if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+      void navigator.serviceWorker
+        .getRegistration()
+        .then((reg) => {
+          if (reg && typeof reg.showNotification === 'function') {
+            return reg.showNotification(title, options);
+          }
+          tryFallback();
+          return undefined;
+        })
+        .catch(() => {
+          tryFallback();
+        });
+    } else {
+      tryFallback();
+    }
   } catch {
     // ignore unsupported Notification API
   }

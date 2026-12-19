@@ -264,12 +264,30 @@ export const VideoStage: React.FC<VideoStageProps> = ({
     win.postMessage(JSON.stringify({ event: 'command', func, args }), '*');
   };
 
+  const getAndroidBridge = () =>
+    (window as unknown as {
+      CowatchAndroid?: {
+        sendSyncCommand?: (json: string) => void;
+        duckMedia?: (factor: number, durationMs: number) => void;
+        openStreamUrl?: (url: string) => void;
+        isAndroidNative?: () => boolean;
+      };
+    }).CowatchAndroid;
+
   const sendNetflixCommand = (command: {
     action?: string;
     isPlaying?: boolean;
     currentTime?: number;
     playbackRate?: number;
   }) => {
+    const androidBridge = getAndroidBridge();
+    if (androidBridge?.sendSyncCommand) {
+      try {
+        androidBridge.sendSyncCommand(JSON.stringify(command));
+      } catch {
+        // ignore native bridge errors
+      }
+    }
     window.postMessage(
       {
         channel: 'cowatch-bridge',
@@ -572,9 +590,44 @@ export const VideoStage: React.FC<VideoStageProps> = ({
       }
     };
 
+    const win = window as unknown as {
+      __COWATCH_ANDROID_EVENT__?: (evt: {
+        action?: 'play' | 'pause' | 'seek' | 'rate' | 'tick';
+        isPlaying?: boolean;
+        currentTime?: number;
+        duration?: number;
+        playbackRate?: number;
+        title?: string;
+        url?: string;
+      }) => void;
+    };
+
+    const androidBridge = getAndroidBridge();
+    if (androidBridge?.isAndroidNative?.()) {
+      setNetflixExtConnected(true);
+      setNetflixTabOpen(true);
+      if (onStreamingWidgetState) onStreamingWidgetState(true);
+    }
+
+    win.__COWATCH_ANDROID_EVENT__ = (evt) => {
+      if (!evt || typeof evt !== 'object') return;
+      setNetflixExtConnected(true);
+      setNetflixTabOpen(true);
+      window.postMessage(
+        {
+          channel: 'cowatch-bridge',
+          dir: 'ext-to-app',
+          type: 'NETFLIX_EVENT',
+          event: evt,
+        },
+        '*'
+      );
+    };
+
     window.addEventListener('message', onBridgeMessage);
     return () => {
       window.removeEventListener('message', onBridgeMessage);
+      delete win.__COWATCH_ANDROID_EVENT__;
     };
   }, [
     canControlPlayback,
@@ -1424,10 +1477,14 @@ export const VideoStage: React.FC<VideoStageProps> = ({
 
   return (
     <div className="flex flex-col gap-3">
-      {/* Main 16:9 Cinema Stage */}
+      {/* Main 16:9 Cinema Stage (expands cleanly on mobile for URL picker & streaming hub) */}
       <div
         ref={stageContainerRef}
-        className="relative w-full aspect-video overflow-hidden rounded-xl border border-white/[0.08] bg-[#050607]"
+        className={`relative w-full overflow-hidden rounded-xl border border-white/[0.08] bg-[#050607] ${
+          media.mode === 'none' || showMediaChooser || isNetflix
+            ? 'min-h-[380px] sm:aspect-video'
+            : 'aspect-video'
+        }`}
       >
         {isYouTube ? (
           <iframe
@@ -1462,7 +1519,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
             className="h-full w-full border-0"
           />
         ) : isNetflix ? (
-          <div className="flex h-full w-full flex-col justify-between overflow-y-auto bg-[#090A0D] p-4 sm:p-6">
+          <div className="flex min-h-[380px] sm:h-full w-full flex-col justify-between overflow-y-auto bg-[#090A0D] p-4 sm:p-6">
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.08] pb-3">
               <div className="flex items-center gap-2.5">
                 <Tv className="h-5 w-5" style={{ color: platformMeta.accentColor }} />
@@ -1727,8 +1784,8 @@ export const VideoStage: React.FC<VideoStageProps> = ({
 
         {/* Empty State or Media Chooser Overlay — ONLY URL & Local Video */}
         {(media.mode === 'none' || showMediaChooser) && (
-          <div className="absolute inset-0 z-10 flex flex-col items-center justify-center overflow-y-auto bg-[#0B0C0E]/94 p-4 sm:p-8 backdrop-blur-sm">
-            <div className="w-full max-w-xl space-y-5">
+          <div className="relative sm:absolute sm:inset-0 z-10 flex min-h-[380px] sm:min-h-0 flex-col items-center justify-start sm:justify-center overflow-y-auto bg-[#0B0C0E]/94 p-4 sm:p-8 backdrop-blur-sm">
+            <div className="w-full max-w-xl space-y-4 sm:space-y-5 my-auto">
               <div className="flex items-start justify-between gap-4">
                 <div>
                   <h2 className="font-display text-xl sm:text-2xl font-bold tracking-tight text-[#F4F4F5] text-balance">

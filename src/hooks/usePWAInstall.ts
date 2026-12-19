@@ -26,6 +26,7 @@ export function usePWAInstall() {
   });
   const [isIOS, setIsIOS] = useState(false);
   const [isAndroid, setIsAndroid] = useState(false);
+  const [isInAppBrowser, setIsInAppBrowser] = useState(false);
 
   useEffect(() => {
     const ua = window.navigator.userAgent;
@@ -34,6 +35,7 @@ export function usePWAInstall() {
       (window.navigator.platform === 'MacIntel' && window.navigator.maxTouchPoints > 1);
     setIsIOS(iOSDevice);
     setIsAndroid(/Android/i.test(ua));
+    setIsInAppBrowser(/FBAN|FBAV|Instagram|Line\/|WhatsApp|Snapchat|Twitter|GSA\/|; wv\)/i.test(ua));
 
     const mediaQuery = window.matchMedia('(display-mode: standalone)');
     const handleDisplayMode = (event: MediaQueryListEvent) => {
@@ -82,6 +84,7 @@ export function usePWAInstall() {
     isInstalled,
     isIOS,
     isAndroid,
+    isInAppBrowser,
     install,
   };
 }

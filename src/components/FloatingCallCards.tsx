@@ -436,7 +436,7 @@ export const FloatingCallCards: React.FC<FloatingCallCardsProps> = ({
       const stageRect = stageRef.current?.getBoundingClientRect();
       const stageW = stageRect?.width || 760;
       const stageH = stageRect?.height || 430;
-      const defaultW = stageW < 520 ? 152 : 204;
+      const defaultW = stageW < 420 ? 114 : stageW < 560 ? 138 : 204;
       const defaultH = Math.round((defaultW * 9) / 16) + 28;
 
       allParticipants.forEach((p, idx) => {
@@ -444,14 +444,44 @@ export const FloatingCallCards: React.FC<FloatingCallCardsProps> = ({
           changed = true;
           const col = idx % 2;
           const row = Math.floor(idx / 2);
-          const x = Math.max(10, stageW - (col + 1) * (defaultW + 12));
-          const y = Math.max(10, stageH - (row + 1) * (defaultH + 12));
+          const x = Math.max(6, stageW - (col + 1) * (defaultW + 8));
+          const y = Math.max(6, stageH - (row + 1) * (defaultH + 8));
           next[p.peerId] = { x, y, width: defaultW, minimized: false };
         }
       });
       return changed ? next : prev;
     });
   }, [allParticipants.map((p) => p.peerId).join(','), stageRef]);
+
+  // Re-clamp all floating call cards when phone rotates or stage height/width changes
+  useEffect(() => {
+    const stageEl = stageRef.current;
+    if (!stageEl || typeof ResizeObserver === 'undefined') return;
+
+    const ro = new ResizeObserver((entries) => {
+      const rect = entries[0]?.contentRect;
+      if (!rect || rect.width < 120 || rect.height < 80) return;
+      setLayouts((prev) => {
+        let changed = false;
+        const next: Record<string, CardLayout> = {};
+        const maxW = Math.max(108, rect.width - 12);
+        for (const [id, lay] of Object.entries(prev)) {
+          const w = Math.min(lay.width, maxW);
+          const h = Math.round((w * 9) / 16) + 28;
+          const x = Math.max(6, Math.min(Math.max(6, rect.width - w - 6), lay.x));
+          const y = Math.max(6, Math.min(Math.max(6, rect.height - h - 6), lay.y));
+          if (w !== lay.width || x !== lay.x || y !== lay.y) {
+            changed = true;
+          }
+          next[id] = { ...lay, width: w, x, y };
+        }
+        return changed ? next : prev;
+      });
+    });
+
+    ro.observe(stageEl);
+    return () => ro.disconnect();
+  }, [stageRef]);
 
   if (allParticipants.length === 0) return null;
 

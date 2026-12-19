@@ -12,6 +12,8 @@
     font-family: var(--font-sans);
     background-color: #0b0c0e;
     color: #f4f4f5;
+    overflow-x: clip;
+    -webkit-tap-highlight-color: transparent;
   }
 
   h1,
