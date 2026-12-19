@@ -127,9 +127,10 @@ export function showBrowserChatNotification(senderName: string, text: string): v
     ) {
       return;
     }
-    const n = new Notification(`${senderName} · Teleparty Plus`, {
+    const n = new Notification(`${senderName} · cowatch`, {
       body: text.slice(0, 120),
-      tag: 'tp-plus-chat',
+      icon: '/assets/aistudio/cowatch_icon_fbd6f390.png',
+      tag: 'cowatch-chat',
     });
     window.setTimeout(() => n.close(), 4000);
   } catch {

@@ -4,7 +4,6 @@ import {
   Copy,
   Download,
   ExternalLink,
-  Film,
   FolderOpen,
   Link2,
   Maximize2,
@@ -99,16 +98,36 @@ interface VideoStageProps {
 
 const REACTION_EMOJIS = ['👏', '😂', '😮', '🔥', '❤️'];
 
-const SAMPLE_VIDEOS = [
-  {
-    title: 'Big Buck Bunny (Blender Open Movie)',
-    url: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4',
-  },
-  {
-    title: 'Sintel Trailer (Blender Open Movie)',
-    url: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/Sintel.mp4',
-  },
-];
+function detectUrlPreview(raw: string): { label: string; color: string; hint: string } | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const stream = extractStreamingWatchInfo(trimmed);
+  if (stream) {
+    const meta = STREAMING_PLATFORM_META[stream.platform];
+    return {
+      label: `${meta.label} detected`,
+      color: meta.accentColor,
+      hint: 'Auto-links with cowatch Extension on desktop or 3-2-1 Sync Cue on iPad.',
+    };
+  }
+  if (/youtube\.com|youtu\.be/i.test(trimmed)) {
+    return {
+      label: 'YouTube detected',
+      color: '#FF0000',
+      hint: 'Plays embedded right inside the cowatch stage in sync.',
+    };
+  }
+  try {
+    new URL(trimmed);
+    return {
+      label: 'Direct Video URL',
+      color: '#E5A93B',
+      hint: 'Plays directly with frame-accurate WebRTC sync.',
+    };
+  } catch {
+    return null;
+  }
+}
 
 function formatTime(sec: number): string {
   if (!Number.isFinite(sec) || sec < 0) return '00:00';
@@ -136,7 +155,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
   inviteUrl = '',
   reactions,
   messages = [],
-  roomName = 'Teleparty Plus',
+  roomName = 'cowatch',
   peerCount = 1,
   onEmitSync,
   remoteSyncCommand,
@@ -1624,17 +1643,17 @@ export const VideoStage: React.FC<VideoStageProps> = ({
           </button>
         )}
 
-        {/* Empty State or Media Chooser Overlay */}
+        {/* Empty State or Media Chooser Overlay — ONLY URL & Local Video */}
         {(media.mode === 'none' || showMediaChooser) && (
-          <div className="absolute inset-0 z-10 flex flex-col items-center justify-center overflow-y-auto bg-[#0B0C0E]/92 p-4 sm:p-8 backdrop-blur-sm">
-            <div className="w-full max-w-2xl space-y-5">
+          <div className="absolute inset-0 z-10 flex flex-col items-center justify-center overflow-y-auto bg-[#0B0C0E]/94 p-4 sm:p-8 backdrop-blur-sm">
+            <div className="w-full max-w-xl space-y-5">
               <div className="flex items-start justify-between gap-4">
                 <div>
                   <h2 className="font-display text-xl sm:text-2xl font-bold tracking-tight text-[#F4F4F5] text-balance">
-                    Choose a peer-to-peer media source
+                    Watch together on cowatch
                   </h2>
                   <p className="mt-1 text-sm text-[#9CA3AF]">
-                    Stream directly over WebRTC or synchronize playback timestamps across Android, iOS, Mac, and Windows.
+                    Choose a <strong className="text-[#F4F4F5]">URL</strong> or a <strong className="text-[#F4F4F5]">Local Video</strong>. Netflix, Amazon Prime Video, and Hotstar links are detected automatically.
                   </p>
                 </div>
                 {media.mode !== 'none' && (
@@ -1654,135 +1673,86 @@ export const VideoStage: React.FC<VideoStageProps> = ({
                 </div>
               )}
 
-              {/* URL Input */}
-              <form onSubmit={handleUrlSubmit} className="flex flex-col sm:flex-row gap-2">
-                <div className="relative flex-1">
-                  <Link2 className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#9CA3AF]" />
+              {/* Option 1: URL (Auto-detects Netflix / Prime Video / Hotstar / YouTube / MP4) */}
+              <div className="rounded-xl border border-white/[0.1] bg-[#131519] p-4 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-sm font-semibold text-[#F4F4F5]">
+                    <Link2 className="h-4 w-4 text-[#E5A93B]" />
+                    <span>1. Paste a Video or Streaming URL</span>
+                  </div>
+                  <span className="text-[11px] font-mono text-[#9CA3AF]">Auto-detect</span>
+                </div>
+
+                <form onSubmit={handleUrlSubmit} className="flex flex-col sm:flex-row gap-2">
                   <input
                     type="url"
                     value={urlInput}
                     onChange={(e) => setUrlInput(e.target.value)}
-                    placeholder="Paste YouTube, Netflix, Prime Video, Hotstar, or MP4 URL"
-                    className="w-full rounded-lg border border-white/[0.12] bg-[#131519] py-2.5 pl-9 pr-3 text-sm text-[#F4F4F5] placeholder:text-[#6B7280] focus:border-[#E5A93B] focus:outline-none min-h-[44px]"
+                    placeholder="https://www.netflix.com/watch/... or Prime / Hotstar / YouTube / MP4"
+                    className="flex-1 rounded-lg border border-white/[0.12] bg-[#0B0C0E] px-3 py-2.5 text-sm text-[#F4F4F5] placeholder:text-[#6B7280] focus:border-[#E5A93B] focus:outline-none min-h-[44px]"
                   />
-                </div>
-                <button
-                  type="submit"
-                  className="rounded-lg bg-[#E5A93B] px-5 py-2.5 text-sm font-semibold text-[#0B0C0E] hover:bg-[#ebb754] transition-colors whitespace-nowrap shrink-0 cursor-pointer min-h-[44px]"
-                >
-                  Load URL
-                </button>
-              </form>
+                  <button
+                    type="submit"
+                    className="rounded-lg bg-[#E5A93B] px-5 py-2.5 text-sm font-semibold text-[#0B0C0E] hover:bg-[#ebb754] transition-colors whitespace-nowrap shrink-0 cursor-pointer min-h-[44px]"
+                  >
+                    Load URL
+                  </button>
+                </form>
 
-              {/* Quick Actions Grid */}
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
-                <button
-                  type="button"
-                  onClick={() => void onLoadUrl('https://www.netflix.com', 'Netflix Watch Party').then(() => setShowMediaChooser(false))}
-                  className="flex flex-col items-start gap-1.5 rounded-lg border border-white/[0.1] bg-[#131519] p-3.5 text-left hover:border-white/[0.22] hover:bg-[#191C22] transition-colors cursor-pointer min-h-[44px]"
-                >
-                  <Tv className="h-5 w-5 text-[#E50914]" />
-                  <div>
-                    <div className="text-sm font-semibold text-[#F4F4F5]">Netflix</div>
-                    <div className="mt-0.5 text-[11px] text-[#9CA3AF]">
-                      Sync cue or live stream
-                    </div>
-                  </div>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => void onLoadUrl('https://www.primevideo.com', 'Amazon Prime Video Party').then(() => setShowMediaChooser(false))}
-                  className="flex flex-col items-start gap-1.5 rounded-lg border border-white/[0.1] bg-[#131519] p-3.5 text-left hover:border-white/[0.22] hover:bg-[#191C22] transition-colors cursor-pointer min-h-[44px]"
-                >
-                  <Tv className="h-5 w-5 text-[#00A8E1]" />
-                  <div>
-                    <div className="text-sm font-semibold text-[#F4F4F5]">Prime Video</div>
-                    <div className="mt-0.5 text-[11px] text-[#9CA3AF]">
-                      Sync cue or live stream
-                    </div>
-                  </div>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => void onLoadUrl('https://www.hotstar.com', 'Hotstar Watch Party').then(() => setShowMediaChooser(false))}
-                  className="flex flex-col items-start gap-1.5 rounded-lg border border-white/[0.1] bg-[#131519] p-3.5 text-left hover:border-white/[0.22] hover:bg-[#191C22] transition-colors cursor-pointer min-h-[44px]"
-                >
-                  <Tv className="h-5 w-5 text-[#1F80E0]" />
-                  <div>
-                    <div className="text-sm font-semibold text-[#F4F4F5]">Hotstar</div>
-                    <div className="mt-0.5 text-[11px] text-[#9CA3AF]">
-                      Sync cue or live stream
-                    </div>
-                  </div>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => fileInputRef.current?.click()}
-                  className="flex flex-col items-start gap-2 rounded-lg border border-white/[0.1] bg-[#131519] p-4 text-left hover:border-white/[0.22] hover:bg-[#191C22] transition-colors cursor-pointer min-h-[44px]"
-                >
-                  <FolderOpen className="h-5 w-5 text-[#E5A93B]" />
-                  <div>
-                    <div className="text-sm font-semibold text-[#F4F4F5]">Local Video File</div>
-                    <div className="mt-0.5 text-xs text-[#9CA3AF]">
-                      MP4, WebM, MOV from phone or laptop
-                    </div>
-                  </div>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={handleStartScreenShare}
-                  disabled={!supportsScreenShare}
-                  className={`flex flex-col items-start gap-2 rounded-lg border border-white/[0.1] bg-[#131519] p-4 text-left transition-colors min-h-[44px] ${
-                    supportsScreenShare
-                      ? 'hover:border-white/[0.22] hover:bg-[#191C22] cursor-pointer'
-                      : 'opacity-50 cursor-not-allowed'
-                  }`}
-                >
-                  <MonitorUp className="h-5 w-5 text-[#E5A93B]" />
-                  <div>
-                    <div className="text-sm font-semibold text-[#F4F4F5]">Broadcast Screen</div>
-                    <div className="mt-0.5 text-xs text-[#9CA3AF]">
-                      {supportsScreenShare
-                        ? 'Share a browser tab or window live'
-                        : 'Desktop browsers only (mobile can watch)'}
-                    </div>
-                  </div>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={handleStartDemoReel}
-                  className="flex flex-col items-start gap-2 rounded-lg border border-white/[0.1] bg-[#131519] p-4 text-left hover:border-white/[0.22] hover:bg-[#191C22] transition-colors cursor-pointer min-h-[44px]"
-                >
-                  <Film className="h-5 w-5 text-[#E5A93B]" />
-                  <div>
-                    <div className="text-sm font-semibold text-[#F4F4F5]">Offline Test Reel</div>
-                    <div className="mt-0.5 text-xs text-[#9CA3AF]">
-                      Built-in P2P sync stream, zero files needed
-                    </div>
-                  </div>
-                </button>
+                {(() => {
+                  const preview = detectUrlPreview(urlInput);
+                  if (preview) {
+                    return (
+                      <div className="flex flex-wrap items-center gap-2 text-xs">
+                        <span
+                          className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 font-semibold text-white"
+                          style={{ backgroundColor: preview.color }}
+                        >
+                          {preview.label}
+                        </span>
+                        <span className="text-[#9CA3AF]">{preview.hint}</span>
+                      </div>
+                    );
+                  }
+                  return (
+                    <p className="text-[11px] text-[#9CA3AF]">
+                      Automatically detects <strong className="text-[#F4F4F5]">Netflix</strong>, <strong className="text-[#F4F4F5]">Amazon Prime Video</strong>, <strong className="text-[#F4F4F5]">Hotstar / JioHotstar</strong>, <strong className="text-[#F4F4F5]">YouTube</strong>, or direct MP4/WebM links.
+                    </p>
+                  );
+                })()}
               </div>
 
-              {/* Public CORS-ready sample URLs + Invite nudge */}
-              <div className="flex flex-wrap items-center justify-between gap-3 border-t border-white/[0.08] pt-3 text-xs text-[#9CA3AF]">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span>Sample clips:</span>
-                  {SAMPLE_VIDEOS.map((sample) => (
-                    <button
-                      key={sample.url}
-                      type="button"
-                      onClick={() => void onLoadUrl(sample.url, sample.title).then(() => setShowMediaChooser(false))}
-                      className="text-[#F4F4F5] underline decoration-white/25 underline-offset-4 hover:text-[#E5A93B] hover:decoration-[#E5A93B] cursor-pointer py-1"
-                    >
-                      {sample.title.split(' (')[0]}
-                    </button>
-                  ))}
+              {/* Option 2: Local Video File */}
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="w-full flex items-center justify-between gap-4 rounded-xl border border-white/[0.1] bg-[#131519] p-4 text-left hover:border-[#E5A93B]/50 hover:bg-[#191C22] transition-colors cursor-pointer min-h-[44px]"
+              >
+                <div className="flex items-center gap-3.5">
+                  <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-[#E5A93B]/15 text-[#E5A93B] shrink-0">
+                    <FolderOpen className="h-5 w-5" />
+                  </div>
+                  <div>
+                    <div className="text-sm font-semibold text-[#F4F4F5]">2. Local Video File</div>
+                    <div className="mt-0.5 text-xs text-[#9CA3AF]">
+                      Pick an MP4, WebM, or MOV file from your laptop, phone, or iPad.
+                    </div>
+                  </div>
                 </div>
+                <span className="text-xs font-semibold text-[#E5A93B] whitespace-nowrap shrink-0">
+                  Browse →
+                </span>
+              </button>
+
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-1 text-xs text-[#9CA3AF]">
+                <a
+                  href="#extension"
+                  onClick={() => setShowMediaChooser(false)}
+                  className="inline-flex items-center gap-1.5 text-[#F4F4F5] hover:text-[#E5A93B] transition-colors"
+                >
+                  <Download className="h-3.5 w-3.5 text-[#E5A93B]" />
+                  <span>Get cowatch Extension for desktop Netflix / Prime / Hotstar</span>
+                </a>
                 <button
                   type="button"
                   onClick={onOpenConnect}

@@ -1,11 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Bell, X } from 'lucide-react';
+import { Bell, CheckCircle2, Download, Monitor, Tv, Video, Volume2, X } from 'lucide-react';
 import { ConnectModal } from './components/ConnectModal';
 import { Header } from './components/Header';
 import { PartySidebar } from './components/PartySidebar';
 import { SpecsAndDeployModal } from './components/SpecsAndDeployModal';
 import { VideoStage } from './components/VideoStage';
 import { useTelepartyP2P } from './hooks/useTelepartyP2P';
+import { downloadCowatchExtensionZip } from './lib/netflixExtensionZip';
 import {
   playMessageChime,
   requestBrowserNotificationPermission,
@@ -13,7 +14,7 @@ import {
   unlockNotificationAudio,
 } from './lib/notifications';
 
-const BASE_TITLE = 'Teleparty Plus — Peer-to-Peer Watch Party';
+const BASE_TITLE = 'cowatch — Peer-to-Peer Watch Party';
 const SOUND_PREF_KEY = 'tp_plus_chat_sound';
 
 export default function App() {
@@ -91,7 +92,7 @@ export default function App() {
   // Update tab title with unread count while hidden
   useEffect(() => {
     if (unreadCount > 0 && document.hidden) {
-      document.title = `(${unreadCount}) New message — Teleparty Plus`;
+      document.title = `(${unreadCount}) New message — cowatch`;
     } else if (!document.hidden) {
       document.title = BASE_TITLE;
     }
@@ -312,14 +313,110 @@ export default function App() {
           />
         </div>
 
-        {/* Mobile-friendly quick links below main workspace */}
+        {/* cowatch Desktop Extension Download & What It Supports */}
+        <section
+          id="extension"
+          className="mt-6 rounded-2xl border border-white/[0.08] bg-[#131519] p-5 sm:p-6"
+        >
+          <div className="flex flex-col gap-5 lg:flex-row lg:items-center lg:justify-between">
+            <div className="flex items-start gap-4">
+              <img
+                src="/assets/aistudio/cowatch_icon_fbd6f390.png"
+                alt="cowatch extension icon"
+                className="h-14 w-14 rounded-xl object-cover shadow-md shrink-0"
+              />
+              <div>
+                <h2 className="font-display text-lg sm:text-xl font-bold text-[#F4F4F5]">
+                  cowatch Browser Extension (v1.5.0)
+                </h2>
+                <p className="mt-1 text-sm text-[#9CA3AF] max-w-2xl">
+                  Watch directly inside your favorite streaming site with the docked party sidebar, live floating video call cards, chat notifications, and automatic Play / Pause / Seek sync.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-col items-start lg:items-end gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => void downloadCowatchExtensionZip()}
+                className="inline-flex items-center gap-2 rounded-xl bg-[#E5A93B] px-5 py-3 text-sm font-semibold text-[#0B0C0E] hover:bg-[#ebb754] transition-colors cursor-pointer min-h-[44px]"
+              >
+                <Download className="h-4 w-4" />
+                <span>Download Extension (.zip)</span>
+              </button>
+              <span className="text-[11px] text-[#9CA3AF]">
+                Chrome, Edge &amp; Brave (Desktop)
+              </span>
+            </div>
+          </div>
+
+          {/* Supported platforms & features grid */}
+          <div className="mt-5 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4 border-t border-white/[0.07] pt-5">
+            <div className="rounded-xl border border-white/[0.07] bg-[#0B0C0E] p-3.5 space-y-1">
+              <div className="flex items-center gap-2 text-sm font-semibold text-[#F4F4F5]">
+                <Tv className="h-4 w-4 text-[#E50914]" />
+                <span>Streaming Sites</span>
+              </div>
+              <p className="text-xs text-[#9CA3AF] leading-relaxed">
+                Auto-detects <strong className="text-[#F4F4F5]">Netflix</strong>, <strong className="text-[#F4F4F5]">Amazon Prime Video</strong>, and <strong className="text-[#F4F4F5]">Hotstar / JioHotstar</strong>.
+              </p>
+            </div>
+
+            <div className="rounded-xl border border-white/[0.07] bg-[#0B0C0E] p-3.5 space-y-1">
+              <div className="flex items-center gap-2 text-sm font-semibold text-[#F4F4F5]">
+                <Video className="h-4 w-4 text-[#E5A93B]" />
+                <span>Floating Video Cards</span>
+              </div>
+              <p className="text-xs text-[#9CA3AF] leading-relaxed">
+                Every caller floats right over the movie — drag, resize (<span className="text-[#F4F4F5]">S/M/L</span> or corner grip), and minimize each card.
+              </p>
+            </div>
+
+            <div className="rounded-xl border border-white/[0.07] bg-[#0B0C0E] p-3.5 space-y-1">
+              <div className="flex items-center gap-2 text-sm font-semibold text-[#F4F4F5]">
+                <Volume2 className="h-4 w-4 text-[#34D399]" />
+                <span>Smart Sound Alerts</span>
+              </div>
+              <p className="text-xs text-[#9CA3AF] leading-relaxed">
+                Loud message chime that lowers the show&apos;s volume to <strong className="text-[#F4F4F5]">50%</strong> until the notification finishes playing.
+              </p>
+            </div>
+
+            <div className="rounded-xl border border-white/[0.07] bg-[#0B0C0E] p-3.5 space-y-1">
+              <div className="flex items-center gap-2 text-sm font-semibold text-[#F4F4F5]">
+                <Monitor className="h-4 w-4 text-[#00A8E1]" />
+                <span>Synced Controls &amp; Chat</span>
+              </div>
+              <p className="text-xs text-[#9CA3AF] leading-relaxed">
+                Docked sidebar inside fullscreen with 8-digit Room Codes, emoji reactions, unread badges, and host-only toggle.
+              </p>
+            </div>
+          </div>
+
+          {/* 3-step install note + iPad note */}
+          <div className="mt-4 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between text-xs text-[#9CA3AF]">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              <span className="inline-flex items-center gap-1 text-[#F4F4F5]">
+                <CheckCircle2 className="h-3.5 w-3.5 text-[#34D399]" />
+                1. Unzip <code className="font-mono text-[#E5A93B]">cowatch-extension.zip</code>
+              </span>
+              <span>2. Open <code className="font-mono text-[#F4F4F5]">chrome://extensions</code> &amp; enable Developer mode</span>
+              <span>3. Click <strong className="text-[#F4F4F5]">Load unpacked</strong></span>
+            </div>
+            <span className="text-[11px] text-[#9CA3AF] shrink-0">
+              iPad browsers don&apos;t support extensions — use cowatch directly with 3-2-1 Sync Cue.
+            </span>
+          </div>
+        </section>
+
+        {/* Footer links below main workspace */}
         <div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-white/[0.06] pt-4 text-xs text-[#9CA3AF]">
           <div className="flex flex-wrap items-center gap-2">
+            <span>cowatch</span>
+            <span aria-hidden="true">·</span>
             <span>Direct WebRTC Peer-to-Peer</span>
             <span aria-hidden="true">·</span>
-            <span>No External Signaling Server</span>
-            <span aria-hidden="true">·</span>
-            <span>Android, iOS, macOS, Windows &amp; Linux</span>
+            <span>Android, iOS, iPad, macOS, Windows &amp; Linux</span>
           </div>
           <div className="flex items-center gap-4">
             <button

@@ -469,10 +469,10 @@ export const ConnectModal: React.FC<ConnectModalProps> = ({
                         type="button"
                         onClick={() =>
                           void shareText(
-                            `Join ${roomName} on Teleparty Plus`,
+                            `Join ${roomName} on cowatch`,
                             isLocalhostOrigin
-                              ? `Join my Teleparty Plus watch party with room code: ${roomCode}`
-                              : `Join my watch party! Room code: ${roomCode}`,
+                              ? `Join my cowatch watch party with room code: ${roomCode}`
+                              : `Join my cowatch party! Room code: ${roomCode}`,
                             isLocalhostOrigin ? undefined : shareUrl
                           )
                         }

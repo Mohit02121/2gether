@@ -20,16 +20,21 @@ export const Header: React.FC<HeaderProps> = ({
   return (
     <header className="sticky top-0 z-30 h-14 border-b border-white/[0.08] bg-[#0B0C0E]/95 backdrop-blur-md">
       <div className="mx-auto flex h-full max-w-[1440px] items-center justify-between gap-8 px-4 sm:px-6">
-        {/* Zone 1: Single-element brand wordmark */}
+        {/* Zone 1: Brand icon + wordmark */}
         <a
           href="#top"
           onClick={(e) => {
             e.preventDefault();
             onFocusRoom();
           }}
-          className="font-display text-lg font-bold tracking-tight text-[#F4F4F5] whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E5A93B] rounded"
+          className="inline-flex items-center gap-2.5 font-display text-lg font-bold tracking-tight text-[#F4F4F5] whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E5A93B] rounded-lg"
         >
-          Teleparty Plus
+          <img
+            src="/assets/aistudio/cowatch_icon_fbd6f390.png"
+            alt="cowatch"
+            className="h-8 w-8 rounded-lg object-cover shadow-sm"
+          />
+          <span>cowatch</span>
         </a>
 
         {/* Zone 2: Concise single-line navigation links */}
@@ -48,12 +53,18 @@ export const Header: React.FC<HeaderProps> = ({
           >
             Media Sources
           </button>
+          <a
+            href="#extension"
+            className="hover:text-[#F4F4F5] transition-colors whitespace-nowrap shrink-0 cursor-pointer py-1"
+          >
+            Extension
+          </a>
           <button
             type="button"
             onClick={onOpenSpecsDeploy}
             className="hover:text-[#F4F4F5] transition-colors whitespace-nowrap shrink-0 cursor-pointer py-1"
           >
-            Requirements &amp; Deploy
+            Deploy Guide
           </button>
         </nav>
 

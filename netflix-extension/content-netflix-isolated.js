@@ -173,7 +173,7 @@
     url: window.location.href,
   };
   let latestState = {
-    roomName: 'Teleparty Plus',
+    roomName: 'cowatch',
     roomActive: false,
     roomCode: '',
     role: 'host',
@@ -762,19 +762,19 @@
         <div id="call-cards-layer"></div>
       </div>
 
-      <button class="edge-tab hidden" id="edge-tab" type="button" title="Open Teleparty Plus Sidebar">
-        <span class="edge-logo">TP</span>
+      <button class="edge-tab hidden" id="edge-tab" type="button" title="Open cowatch Sidebar">
+        <span class="edge-logo">CW</span>
         <span class="edge-badge" id="edge-badge">0</span>
         <span class="edge-dot" id="edge-dot"></span>
-        <span class="edge-label">Party</span>
+        <span class="edge-label">Watch</span>
       </button>
 
-      <aside class="sidebar" id="sidebar" aria-label="Teleparty Plus Sidebar">
+      <aside class="sidebar" id="sidebar" aria-label="cowatch Sidebar">
         <div class="sb-header">
           <div class="sb-brand">
-            <div class="sb-mark" id="sb-mark">TP</div>
+            <div class="sb-mark" id="sb-mark">CW</div>
             <div class="sb-titles">
-              <div class="sb-room" id="room-title">Teleparty Plus</div>
+              <div class="sb-room" id="room-title">cowatch</div>
               <div class="sb-sub">
                 <span class="dot" id="status-dot"></span>
                 <span id="status-text">Waiting for party tab</span>
@@ -791,7 +791,7 @@
         <div class="sb-controls">
           <div class="connect-banner" id="connect-banner">
             <span id="connect-banner-text">
-              Start a room or link your Teleparty Plus tab so Play, Pause, Seek, and Chat sync live inside ${detectPlatform().label}.
+              Start a room or link your cowatch tab so Play, Pause, Seek, and Chat sync live inside ${detectPlatform().label}.
             </span>
             <div class="btn-row">
               <button class="btn-amber" id="start-party-btn" type="button">Start Party</button>
@@ -912,16 +912,16 @@
     shadow.getElementById('sb-join-video-btn').addEventListener('click', () => {
       if (!appLinked) {
         safeSendMessage({ type: 'NETFLIX_FOCUS_APP' });
-        showToast('Open Teleparty Plus tab to start a call');
+        showToast('Open cowatch tab to start a call');
         return;
       }
       safeSendMessage({ type: 'NETFLIX_CALL_ACTION', action: 'join-video' });
-      showToast('Starting video call (allow mic/cam in Party tab if prompted)...');
+      showToast('Starting video call (allow mic/cam in cowatch tab if prompted)...');
     });
     shadow.getElementById('sb-join-voice-btn').addEventListener('click', () => {
       if (!appLinked) {
         safeSendMessage({ type: 'NETFLIX_FOCUS_APP' });
-        showToast('Open Teleparty Plus tab to start a call');
+        showToast('Open cowatch tab to start a call');
         return;
       }
       safeSendMessage({ type: 'NETFLIX_CALL_ACTION', action: 'join-voice' });
@@ -943,7 +943,7 @@
         url: window.location.href,
         title: lastLocalState.title || `${plat.label} Watch Party`,
       });
-      showToast(appLinked ? 'Starting watch party...' : 'Opening Teleparty Plus tab...');
+      showToast(appLinked ? 'Starting watch party...' : 'Opening cowatch tab...');
     });
 
     shadow.getElementById('tab-chat').addEventListener('click', () => switchTab('chat'));
@@ -1025,7 +1025,7 @@
       const text = (chatInput.value || '').trim();
       if (!text) return;
       if (!appLinked) {
-        showToast('Open your Teleparty Plus tab to send chat.');
+        showToast('Open your cowatch tab to send chat.');
         return;
       }
       safeSendMessage({ type: 'NETFLIX_CHAT_SEND', text });
@@ -1151,7 +1151,7 @@
     const playToggleBtn = shadow.getElementById('play-toggle-btn');
     const timePill = shadow.getElementById('time-pill');
 
-    if (roomTitle) roomTitle.textContent = latestState.roomName || 'Teleparty Plus';
+    if (roomTitle) roomTitle.textContent = latestState.roomName || 'cowatch';
     if (tabPeople) tabPeople.textContent = `People (${peerCount})`;
     if (playToggleBtn) {
       playToggleBtn.textContent = lastLocalState.isPlaying ? '❚❚ Pause' : '▶ Play';
@@ -1178,7 +1178,7 @@
       if (connectBanner) connectBanner.classList.remove('hidden');
       if (connectBannerText) {
         connectBannerText.textContent =
-          `Your Teleparty Plus tab is linked! Start a party to get an 8-digit code and sync ${detectPlatform().label} automatically.`;
+          `Your cowatch tab is linked! Start a party to get an 8-digit code and sync ${detectPlatform().label} automatically.`;
       }
       if (startPartyBtn) startPartyBtn.textContent = 'Start Party';
     } else {
@@ -1188,7 +1188,7 @@
       if (connectBanner) connectBanner.classList.remove('hidden');
       if (connectBannerText) {
         connectBannerText.textContent =
-          'Keep your Teleparty Plus tab open in this browser, or click Party Tab to connect.';
+          'Keep your cowatch tab open in this browser, or click Party Tab to connect.';
       }
       if (startPartyBtn) startPartyBtn.textContent = 'Start Party';
     }

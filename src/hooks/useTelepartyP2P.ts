@@ -2318,7 +2318,7 @@ export function useTelepartyP2P(videoRef: React.RefObject<HTMLVideoElement | nul
     localBroadcastStreamRef.current = handle.stream;
     const nextMedia: MediaDescriptor = {
       mode: 'demo-reel',
-      title: 'Teleparty Calibration Reel (Offline WebRTC Stream)',
+      title: 'cowatch Calibration Reel (Offline WebRTC Stream)',
       isBroadcastingStream: true,
       streamId: handle.stream.id,
     };

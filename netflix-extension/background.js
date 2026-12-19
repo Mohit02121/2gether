@@ -166,7 +166,10 @@ async function findAppTabs() {
   return allTabs.filter((tab) => {
     if (!tab.id) return false;
     if (tabIds.has(tab.id)) return true;
-    return typeof tab.title === 'string' && tab.title.includes('Teleparty Plus');
+    return (
+      typeof tab.title === 'string' &&
+      (tab.title.toLowerCase().includes('cowatch') || tab.title.includes('Teleparty Plus'))
+    );
   });
 }
 

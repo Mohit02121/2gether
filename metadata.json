@@ -1,6 +1,6 @@
 {
-  "name": "Teleparty Plus",
-  "description": "Zero-server peer-to-peer WebRTC watch party with real-time video synchronization, live media streaming, and synchronized chat.",
+  "name": "cowatch",
+  "description": "Zero-server peer-to-peer WebRTC watch party for Netflix, Amazon Prime Video, Hotstar, YouTube, and local videos with floating video call cards and chat sound alerts.",
   "requestFramePermissions": ["camera", "microphone"],
   "majorCapabilities": []
 }

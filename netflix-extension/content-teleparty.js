@@ -1,6 +1,7 @@
 (function () {
   const isTelepartyApp = () =>
     document.documentElement.dataset.telepartyPlus === '1' ||
+    document.title.toLowerCase().includes('cowatch') ||
     document.title.includes('Teleparty Plus');
 
   let callPort = null;

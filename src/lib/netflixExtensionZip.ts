@@ -30,7 +30,7 @@ function crc32(bytes: Uint8Array): number {
   return (c ^ 0xffffffff) >>> 0;
 }
 
-function buildZipBlob(files: Array<{ name: string; content: string }>): Blob {
+function buildZipBlob(files: Array<{ name: string; content: string | Uint8Array }>): Blob {
   const enc = new TextEncoder();
   const localChunks: Uint8Array[] = [];
   const centralChunks: Uint8Array[] = [];
@@ -38,7 +38,7 @@ function buildZipBlob(files: Array<{ name: string; content: string }>): Blob {
 
   for (const file of files) {
     const nameBytes = enc.encode(file.name);
-    const dataBytes = enc.encode(file.content);
+    const dataBytes = typeof file.content === 'string' ? enc.encode(file.content) : file.content;
     const crc = crc32(dataBytes);
 
     // Local file header (30 bytes + name)
@@ -102,24 +102,40 @@ function buildZipBlob(files: Array<{ name: string; content: string }>): Blob {
   });
 }
 
-export function downloadNetflixExtensionZip(): void {
-  const blob = buildZipBlob([
-    { name: 'teleparty-netflix-bridge/manifest.json', content: manifestJson },
-    { name: 'teleparty-netflix-bridge/background.js', content: backgroundJs },
-    { name: 'teleparty-netflix-bridge/popup.html', content: popupHtml },
-    { name: 'teleparty-netflix-bridge/popup.js', content: popupJs },
-    { name: 'teleparty-netflix-bridge/content-teleparty.js', content: contentTelepartyJs },
-    { name: 'teleparty-netflix-bridge/content-netflix-isolated.js', content: contentNetflixIsolatedJs },
-    { name: 'teleparty-netflix-bridge/content-netflix-main.js', content: contentNetflixMainJs },
-    { name: 'teleparty-netflix-bridge/README.txt', content: readmeTxt },
-  ]);
+export async function downloadCowatchExtensionZip(): Promise<void> {
+  const folder = 'cowatch-extension';
+  const entries: Array<{ name: string; content: string | Uint8Array }> = [
+    { name: `${folder}/manifest.json`, content: manifestJson },
+    { name: `${folder}/background.js`, content: backgroundJs },
+    { name: `${folder}/popup.html`, content: popupHtml },
+    { name: `${folder}/popup.js`, content: popupJs },
+    { name: `${folder}/content-teleparty.js`, content: contentTelepartyJs },
+    { name: `${folder}/content-netflix-isolated.js`, content: contentNetflixIsolatedJs },
+    { name: `${folder}/content-netflix-main.js`, content: contentNetflixMainJs },
+    { name: `${folder}/README.txt`, content: readmeTxt },
+  ];
 
+  try {
+    const resp = await fetch('/assets/aistudio/cowatch_icon_fbd6f390.png');
+    if (resp.ok) {
+      const buf = new Uint8Array(await resp.arrayBuffer());
+      entries.push({ name: `${folder}/icon.png`, content: buf });
+    }
+  } catch {
+    // ignore icon fetch errors in restricted offline previews
+  }
+
+  const blob = buildZipBlob(entries);
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = 'teleparty-plus-netflix-bridge.zip';
+  a.download = 'cowatch-extension.zip';
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);
   window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+}
+
+export function downloadNetflixExtensionZip(): void {
+  void downloadCowatchExtensionZip();
 }

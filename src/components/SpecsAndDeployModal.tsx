@@ -104,7 +104,7 @@ export const SpecsAndDeployModal: React.FC<SpecsAndDeployModalProps> = ({ isOpen
                   01. Serverless Peer-to-Peer Topology
                 </h3>
                 <p className="text-xs sm:text-sm text-[#9CA3AF]">
-                  Teleparty Plus operates as a 100% static client-side Single Page Application. No WebSocket signaling server, database, or backend relay is required.
+                  cowatch operates as a 100% static client-side Single Page Application. No WebSocket signaling server, database, or backend relay is required.
                 </p>
                 <ul className="list-disc pl-5 space-y-1 text-xs sm:text-sm">
                   <li>
@@ -145,7 +145,7 @@ export const SpecsAndDeployModal: React.FC<SpecsAndDeployModalProps> = ({ isOpen
                     <strong className="text-[#F4F4F5]">iOS &amp; Android Inline Playback:</strong> Uses <code className="font-mono">playsInline</code> + <code className="font-mono">webkit-playsinline</code> and automatic muted fallback with a one-tap unmute control when mobile browsers restrict unmuted remote play.
                   </li>
                   <li>
-                    <strong className="text-[#F4F4F5]">5 Media Modes:</strong> Direct MP4/WebM URLs, YouTube embeds, Netflix Watch Party (iPad 3-2-1 Sync Cue + Party Clock or Host Screen Share), local video files, and an offline procedural calibration reel.
+                    <strong className="text-[#F4F4F5]">2 Clean Media Options:</strong> Paste any URL (auto-detects Netflix, Amazon Prime Video, Hotstar / JioHotstar, YouTube, or direct MP4/WebM links) or pick a local video file.
                   </li>
                 </ul>
               </section>
@@ -153,7 +153,7 @@ export const SpecsAndDeployModal: React.FC<SpecsAndDeployModalProps> = ({ isOpen
           ) : (
             <div className="space-y-5">
               <p className="text-xs sm:text-sm text-[#9CA3AF]">
-                Because all signaling, chat, and video sync run directly in the browser via WebRTC, deploying Teleparty Plus requires only static file hosting (HTTPS is required for WebRTC media capture on remote hosts).
+                Because all signaling, chat, and video sync run directly in the browser via WebRTC, deploying cowatch requires only static file hosting (HTTPS is required for WebRTC media capture on remote hosts).
               </p>
 
               {[
