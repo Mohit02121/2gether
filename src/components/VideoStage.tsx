@@ -25,6 +25,12 @@ import {
 } from 'lucide-react';
 import { downloadNetflixExtensionZip } from '../lib/netflixExtensionZip';
 import {
+  extractStreamingWatchInfo,
+  isStreamingMode,
+  STREAMING_PLATFORM_META,
+} from '../lib/streaming';
+import {
+  CallParticipant,
   ChatMessage,
   ControlPolicy,
   MediaDescriptor,
@@ -32,6 +38,7 @@ import {
   PeerRole,
   ReactionBurst,
 } from '../types/teleparty';
+import { FloatingCallCards } from './FloatingCallCards';
 
 interface VideoStageProps {
   videoRef: React.RefObject<HTMLVideoElement | null>;
@@ -74,6 +81,15 @@ interface VideoStageProps {
   showMediaChooser: boolean;
   setShowMediaChooser: (open: boolean) => void;
   isInCall: boolean;
+  selfId?: string;
+  selfColor?: string;
+  displayName?: string;
+  localCallStream?: MediaStream | null;
+  isCamOn?: boolean;
+  isMicOn?: boolean;
+  remoteCallParticipants?: CallParticipant[];
+  onToggleMic?: () => void;
+  onToggleCam?: () => Promise<void>;
   callError?: string | null;
   onDismissCallError?: () => void;
   onToggleVideoCallQuick: () => void;
@@ -136,6 +152,15 @@ export const VideoStage: React.FC<VideoStageProps> = ({
   showMediaChooser,
   setShowMediaChooser,
   isInCall,
+  selfId = 'self',
+  selfColor = '#E5A93B',
+  displayName = 'You',
+  localCallStream = null,
+  isCamOn = false,
+  isMicOn = false,
+  remoteCallParticipants = [],
+  onToggleMic = () => {},
+  onToggleCam = async () => {},
   callError,
   onDismissCallError,
   onToggleVideoCallQuick,
@@ -173,7 +198,11 @@ export const VideoStage: React.FC<VideoStageProps> = ({
   const activeStream = remoteMediaStream || localBroadcastStream;
   const isLiveStream = Boolean(activeStream);
   const isYouTube = media.mode === 'youtube' && Boolean(media.url);
-  const isNetflix = media.mode === 'netflix';
+  const activeStreamingPlatform = isStreamingMode(media.mode) ? media.mode : null;
+  const isNetflix = Boolean(activeStreamingPlatform);
+  const platformMeta = activeStreamingPlatform
+    ? STREAMING_PLATFORM_META[activeStreamingPlatform]
+    : STREAMING_PLATFORM_META.netflix;
 
   useEffect(() => {
     currentTimeRef.current = currentTime;
@@ -260,7 +289,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
 
   const startSyncCueCountdown = (targetTime: number) => {
     setCurrentTime(targetTime);
-    setSyncCueBanner(`3 · Scrub Netflix to ${formatTime(targetTime)}`);
+    setSyncCueBanner(`3 · Scrub ${platformMeta.shortLabel} to ${formatTime(targetTime)}`);
     playBeep(440, 100);
     window.setTimeout(() => {
       setSyncCueBanner(`2 · Ready at ${formatTime(targetTime)}...`);
@@ -271,7 +300,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
       playBeep(440, 100);
     }, 2000);
     window.setTimeout(() => {
-      setSyncCueBanner(`GO! Tap Play on Netflix now (${formatTime(targetTime)})`);
+      setSyncCueBanner(`GO! Tap Play on ${platformMeta.shortLabel} now (${formatTime(targetTime)})`);
       playBeep(880, 220);
       setIsPlaying(true);
       window.setTimeout(() => setSyncCueBanner(null), 3500);
@@ -306,6 +335,8 @@ export const VideoStage: React.FC<VideoStageProps> = ({
           controlPolicy,
           peerCount,
           inviteUrl,
+          platform: activeStreamingPlatform || 'netflix',
+          selfId,
           peers: peers.map((p) => ({
             id: p.id,
             name: p.name,
@@ -315,6 +346,8 @@ export const VideoStage: React.FC<VideoStageProps> = ({
             rttMs: p.rttMs,
           })),
           messages: messages.slice(-40).map((m) => ({
+            id: m.id,
+            senderId: m.senderId,
             senderName: m.senderName,
             senderColor: m.senderColor,
             text: m.text,
@@ -367,8 +400,14 @@ export const VideoStage: React.FC<VideoStageProps> = ({
       if (ev.data.type === 'NETFLIX_CREATE_PARTY') {
         setNetflixExtConnected(true);
         setNetflixTabOpen(true);
+        const detectedFromUrl = typeof ev.data.url === 'string' ? extractStreamingWatchInfo(ev.data.url) : null;
         const url = typeof ev.data.url === 'string' && ev.data.url ? ev.data.url : 'https://www.netflix.com';
-        const title = typeof ev.data.title === 'string' ? ev.data.title : 'Netflix Watch Party';
+        const title =
+          typeof ev.data.title === 'string' && ev.data.title
+            ? ev.data.title
+            : detectedFromUrl
+              ? `${detectedFromUrl.label} Watch Party`
+              : 'Streaming Watch Party';
         if (onCreatePartyFromNetflix) {
           void onCreatePartyFromNetflix(url, title);
         } else {
@@ -383,8 +422,8 @@ export const VideoStage: React.FC<VideoStageProps> = ({
         const targetTime = typeof ev.data.currentTime === 'number' ? ev.data.currentTime : currentTimeRef.current;
         const targetPlaying = typeof ev.data.isPlaying === 'boolean' ? ev.data.isPlaying : false;
         const targetRate = typeof ev.data.playbackRate === 'number' ? ev.data.playbackRate : playbackRateRef.current;
-        if (!isNetflix && typeof ev.data.url === 'string' && ev.data.url.includes('/watch/')) {
-          void onLoadUrl(ev.data.url, ev.data.title || 'Netflix Watch Party');
+        if (!isNetflix && typeof ev.data.url === 'string' && extractStreamingWatchInfo(ev.data.url)) {
+          void onLoadUrl(ev.data.url, ev.data.title);
         }
         if (canControlPlayback) {
           onEmitSync('seek', {
@@ -423,19 +462,20 @@ export const VideoStage: React.FC<VideoStageProps> = ({
           setPlaybackRate(evt.playbackRate);
         }
 
-        // Auto-activate Netflix mode if user presses play/pause/seek on Netflix while no media is loaded
+        const detectedStream = evt.url ? extractStreamingWatchInfo(evt.url) : null;
+
+        // Auto-activate streaming mode if user presses play/pause/seek on Netflix/Prime/Hotstar while no media is loaded
         if (
           media.mode === 'none' &&
-          evt.url &&
-          evt.url.includes('/watch/') &&
+          detectedStream &&
           evt.action &&
           evt.action !== 'tick'
         ) {
-          void onLoadUrl(evt.url, evt.title || 'Netflix Watch Party');
+          void onLoadUrl(evt.url!, evt.title || detectedStream.label);
         }
 
         if (
-          (isNetflix || (media.mode === 'none' && evt.url?.includes('/watch/'))) &&
+          (isNetflix || (media.mode === 'none' && Boolean(detectedStream))) &&
           canControlPlayback &&
           evt.action &&
           evt.action !== 'tick' &&
@@ -496,6 +536,8 @@ export const VideoStage: React.FC<VideoStageProps> = ({
     roomActive,
     roomCode,
     roomName,
+    selfId,
+    activeStreamingPlatform,
   ]);
 
   // Forward incoming emoji reactions directly onto the Netflix video tab HUD
@@ -544,7 +586,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
         startSyncCueCountdown(remoteSyncCommand.currentTime);
       } else if (remoteSyncCommand.action === 'pause') {
         playBeep(330, 140);
-        setSyncCueBanner(`Partner paused at ${formatTime(remoteSyncCommand.currentTime)} — Pause Netflix`);
+        setSyncCueBanner(`Partner paused at ${formatTime(remoteSyncCommand.currentTime)} — Pause ${platformMeta.shortLabel}`);
         window.setTimeout(() => setSyncCueBanner(null), 3500);
       } else if (remoteSyncCommand.action === 'play') {
         playBeep(660, 140);
@@ -552,7 +594,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
         window.setTimeout(() => setSyncCueBanner(null), 3200);
       } else if (remoteSyncCommand.action === 'seek') {
         playBeep(520, 120);
-        setSyncCueBanner(`Partner jumped to ${formatTime(remoteSyncCommand.currentTime)} — Scrub Netflix`);
+        setSyncCueBanner(`Partner jumped to ${formatTime(remoteSyncCommand.currentTime)} — Scrub ${platformMeta.shortLabel}`);
         window.setTimeout(() => setSyncCueBanner(null), 3500);
       }
       sendNetflixCommand({
@@ -1042,13 +1084,13 @@ export const VideoStage: React.FC<VideoStageProps> = ({
           <div className="flex h-full w-full flex-col justify-between overflow-y-auto bg-[#090A0D] p-4 sm:p-6">
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.08] pb-3">
               <div className="flex items-center gap-2.5">
-                <Tv className="h-5 w-5 text-[#E50914]" />
+                <Tv className="h-5 w-5" style={{ color: platformMeta.accentColor }} />
                 <div>
                   <h3 className="font-display text-base sm:text-lg font-bold text-[#F4F4F5]">
                     {netflixDetectedTitle || media.title}
                   </h3>
                   <p className="text-xs text-[#9CA3AF]">
-                    iPad &amp; Cross-Device Netflix Watch Party — zero extensions required.
+                    iPad &amp; Cross-Device {platformMeta.shortLabel} Watch Party — zero extensions required.
                   </p>
                 </div>
               </div>
@@ -1071,7 +1113,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
             )}
 
             <div className="my-3 grid grid-cols-1 md:grid-cols-2 gap-3.5">
-              {/* Option 1: iPad Native Netflix App / Split-View 3-2-1 Sync Cue */}
+              {/* Option 1: iPad Native App / Split-View 3-2-1 Sync Cue */}
               <div className="rounded-lg border border-[#E5A93B]/30 bg-[#131519] p-4 flex flex-col justify-between gap-3">
                 <div className="space-y-2">
                   <div className="flex items-center justify-between gap-2">
@@ -1081,7 +1123,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
                     <span className="text-[11px] font-mono text-[#34D399]">iPad ↔ iPad / Mac</span>
                   </div>
                   <p className="text-xs text-[#9CA3AF] leading-relaxed">
-                    Open the <strong className="text-[#F4F4F5]">Netflix app</strong> in iPad Split View (or PiP) alongside this page. Enter the starting time below, scrub Netflix there, and tap <strong className="text-[#F4F4F5]">3-2-1 Sync</strong> so both devices tap Play on the beep!
+                    Open the <strong className="text-[#F4F4F5]">{platformMeta.shortLabel} app</strong> in iPad Split View (or PiP) alongside this page. Enter the starting time below, scrub {platformMeta.shortLabel} there, and tap <strong className="text-[#F4F4F5]">3-2-1 Sync</strong> so both devices tap Play on the beep!
                   </p>
                 </div>
 
@@ -1104,18 +1146,18 @@ export const VideoStage: React.FC<VideoStageProps> = ({
                     <span>Start 3-2-1 Sync</span>
                   </button>
                   <a
-                    href={media.url || 'https://www.netflix.com'}
+                    href={media.url || platformMeta.homeUrl}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.14] bg-white/[0.04] px-3 py-2 text-xs font-medium text-[#F4F4F5] hover:bg-white/[0.09] min-h-[38px]"
                   >
                     <ExternalLink className="h-3.5 w-3.5 text-[#E5A93B]" />
-                    <span>Open Netflix</span>
+                    <span>Open {platformMeta.shortLabel}</span>
                   </a>
                 </div>
               </div>
 
-              {/* Option 2: Live Netflix Stream from Desktop Host to iPad */}
+              {/* Option 2: Live Stream from Desktop Host to iPad */}
               <div className="rounded-lg border border-white/[0.1] bg-[#131519] p-4 flex flex-col justify-between gap-3">
                 <div className="space-y-2">
                   <div className="flex items-center justify-between gap-2">
@@ -1126,8 +1168,8 @@ export const VideoStage: React.FC<VideoStageProps> = ({
                   </div>
                   <p className="text-xs text-[#9CA3AF] leading-relaxed">
                     {supportsScreenShare
-                      ? 'Streaming from your Mac/PC? Turn off Graphics Acceleration in Chrome settings so video isn’t black, then share your Netflix tab + audio so iPad guests watch right here.'
-                      : 'If your Host is on a Mac/Windows laptop, ask them to tap Broadcast Tab—Netflix plays right here inside your iPad browser alongside Chat & Video Call.'}
+                      ? `Streaming from your Mac/PC? Turn off Graphics Acceleration in Chrome settings so video isn’t black, then share your ${platformMeta.shortLabel} tab + audio so iPad guests watch right here.`
+                      : `If your Host is on a Mac/Windows laptop, ask them to tap Broadcast Tab—${platformMeta.shortLabel} plays right here inside your iPad browser alongside Chat & Video Call.`}
                   </p>
                 </div>
 
@@ -1140,7 +1182,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
                         className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.14] bg-white/[0.04] px-3.5 py-2 text-xs font-medium text-[#F4F4F5] hover:bg-white/[0.09] cursor-pointer min-h-[38px]"
                       >
                         <MonitorUp className="h-3.5 w-3.5 text-[#E5A93B]" />
-                        <span>Broadcast Netflix Tab</span>
+                        <span>Broadcast {platformMeta.shortLabel} Tab</span>
                       </button>
                       <button
                         type="button"
@@ -1275,6 +1317,21 @@ export const VideoStage: React.FC<VideoStageProps> = ({
           ))}
         </div>
 
+        {/* Resizable, Draggable, Minimizable Video Call Cards floating over the movie stage */}
+        <FloatingCallCards
+          stageRef={stageContainerRef}
+          selfId={selfId}
+          selfColor={selfColor}
+          displayName={displayName}
+          localCallStream={localCallStream}
+          isInCall={isInCall}
+          isCamOn={isCamOn}
+          isMicOn={isMicOn}
+          remoteCallParticipants={remoteCallParticipants}
+          onToggleMic={onToggleMic}
+          onToggleCam={onToggleCam}
+        />
+
         {/* Mobile/iOS Unmute Banner when autoplay forced muted playback */}
         {needsUnmuteTap && media.mode !== 'none' && !isYouTube && !isNetflix && (
           <button
@@ -1325,7 +1382,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
                     type="url"
                     value={urlInput}
                     onChange={(e) => setUrlInput(e.target.value)}
-                    placeholder="Paste YouTube, Netflix, or direct MP4/WebM URL (https://...)"
+                    placeholder="Paste YouTube, Netflix, Prime Video, Hotstar, or MP4 URL"
                     className="w-full rounded-lg border border-white/[0.12] bg-[#131519] py-2.5 pl-9 pr-3 text-sm text-[#F4F4F5] placeholder:text-[#6B7280] focus:border-[#E5A93B] focus:outline-none min-h-[44px]"
                   />
                 </div>
@@ -1338,17 +1395,45 @@ export const VideoStage: React.FC<VideoStageProps> = ({
               </form>
 
               {/* Quick Actions Grid */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
                 <button
                   type="button"
                   onClick={() => void onLoadUrl('https://www.netflix.com', 'Netflix Watch Party').then(() => setShowMediaChooser(false))}
-                  className="flex flex-col items-start gap-2 rounded-lg border border-white/[0.1] bg-[#131519] p-4 text-left hover:border-white/[0.22] hover:bg-[#191C22] transition-colors cursor-pointer min-h-[44px]"
+                  className="flex flex-col items-start gap-1.5 rounded-lg border border-white/[0.1] bg-[#131519] p-3.5 text-left hover:border-white/[0.22] hover:bg-[#191C22] transition-colors cursor-pointer min-h-[44px]"
                 >
                   <Tv className="h-5 w-5 text-[#E50914]" />
                   <div>
-                    <div className="text-sm font-semibold text-[#F4F4F5]">Netflix Party</div>
-                    <div className="mt-0.5 text-xs text-[#9CA3AF]">
-                      iPad 3-2-1 sync cue or live stream
+                    <div className="text-sm font-semibold text-[#F4F4F5]">Netflix</div>
+                    <div className="mt-0.5 text-[11px] text-[#9CA3AF]">
+                      Sync cue or live stream
+                    </div>
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => void onLoadUrl('https://www.primevideo.com', 'Amazon Prime Video Party').then(() => setShowMediaChooser(false))}
+                  className="flex flex-col items-start gap-1.5 rounded-lg border border-white/[0.1] bg-[#131519] p-3.5 text-left hover:border-white/[0.22] hover:bg-[#191C22] transition-colors cursor-pointer min-h-[44px]"
+                >
+                  <Tv className="h-5 w-5 text-[#00A8E1]" />
+                  <div>
+                    <div className="text-sm font-semibold text-[#F4F4F5]">Prime Video</div>
+                    <div className="mt-0.5 text-[11px] text-[#9CA3AF]">
+                      Sync cue or live stream
+                    </div>
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => void onLoadUrl('https://www.hotstar.com', 'Hotstar Watch Party').then(() => setShowMediaChooser(false))}
+                  className="flex flex-col items-start gap-1.5 rounded-lg border border-white/[0.1] bg-[#131519] p-3.5 text-left hover:border-white/[0.22] hover:bg-[#191C22] transition-colors cursor-pointer min-h-[44px]"
+                >
+                  <Tv className="h-5 w-5 text-[#1F80E0]" />
+                  <div>
+                    <div className="text-sm font-semibold text-[#F4F4F5]">Hotstar</div>
+                    <div className="mt-0.5 text-[11px] text-[#9CA3AF]">
+                      Sync cue or live stream
                     </div>
                   </div>
                 </button>

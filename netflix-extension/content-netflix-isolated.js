@@ -1,6 +1,71 @@
 (function () {
   const SIDEBAR_WIDTH = 340;
   const STORAGE_SIDEBAR_PREF = 'tp_plus_netflix_sidebar_open';
+  const STORAGE_SOUND_PREF = 'tp_plus_ext_chat_sound';
+
+  function detectPlatform() {
+    const h = window.location.hostname.toLowerCase();
+    if (h.includes('primevideo.com') || (h.includes('amazon.') && window.location.pathname.includes('/gp/video'))) {
+      return { id: 'prime', label: 'Prime Video', color: '#00A8E1' };
+    }
+    if (h.includes('hotstar.com') || h.includes('jiohotstar.com')) {
+      return { id: 'hotstar', label: 'Hotstar', color: '#1F80E0' };
+    }
+    return { id: 'netflix', label: 'Netflix', color: '#E50914' };
+  }
+
+  function isWatchPage() {
+    const p = window.location.pathname.toLowerCase();
+    const plat = detectPlatform().id;
+    if (plat === 'netflix') return p.includes('/watch/');
+    if (plat === 'prime') {
+      return Boolean(document.querySelector('video')) || p.includes('/detail/') || p.includes('/gp/video/detail');
+    }
+    if (plat === 'hotstar') {
+      return (
+        Boolean(document.querySelector('video')) ||
+        p.includes('/shows/') ||
+        p.includes('/movies/') ||
+        p.includes('/sports/') ||
+        p.includes('/watch')
+      );
+    }
+    return false;
+  }
+
+  let chatAudioCtx = null;
+  function playChatChime() {
+    if (!soundEnabled) return;
+    try {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) return;
+      if (!chatAudioCtx || chatAudioCtx.state === 'closed') {
+        chatAudioCtx = new AudioCtx();
+      }
+      if (chatAudioCtx.state === 'suspended') {
+        chatAudioCtx.resume().catch(() => {});
+      }
+      const now = chatAudioCtx.currentTime;
+      [
+        { freq: 587.33, start: 0, dur: 0.14 },
+        { freq: 880, start: 0.1, dur: 0.22 },
+      ].forEach((note) => {
+        const osc = chatAudioCtx.createOscillator();
+        const gain = chatAudioCtx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(note.freq, now + note.start);
+        gain.gain.setValueAtTime(0.001, now + note.start);
+        gain.gain.exponentialRampToValueAtTime(0.09, now + note.start + 0.015);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + note.start + note.dur);
+        osc.connect(gain);
+        gain.connect(chatAudioCtx.destination);
+        osc.start(now + note.start);
+        osc.stop(now + note.start + note.dur + 0.02);
+      });
+    } catch {
+      // ignore audio restriction
+    }
+  }
 
   function isContextValid() {
     try {
@@ -52,6 +117,10 @@
   let shadow = null;
   let layoutStyleEl = null;
   let sidebarOpen = true;
+  let soundEnabled = true;
+  let unreadCount = 0;
+  let lastSeenMsgKey = null;
+  let initializedMsgTracker = false;
   let activeTab = 'chat'; // 'chat' | 'people'
   let appLinked = false;
   let lastLocalState = {
@@ -67,6 +136,7 @@
     roomActive: false,
     roomCode: '',
     role: 'host',
+    selfId: '',
     controlPolicy: 'everyone',
     peerCount: 1,
     peers: [],
@@ -77,6 +147,8 @@
   try {
     const saved = localStorage.getItem(STORAGE_SIDEBAR_PREF);
     if (saved === '0') sidebarOpen = false;
+    const savedSound = localStorage.getItem(STORAGE_SOUND_PREF);
+    if (savedSound === '0') soundEnabled = false;
   } catch {
     // ignore
   }
@@ -84,6 +156,14 @@
   function persistSidebarPref(open) {
     try {
       localStorage.setItem(STORAGE_SIDEBAR_PREF, open ? '1' : '0');
+    } catch {
+      // ignore
+    }
+  }
+
+  function persistSoundPref(enabled) {
+    try {
+      localStorage.setItem(STORAGE_SOUND_PREF, enabled ? '1' : '0');
     } catch {
       // ignore
     }
@@ -107,14 +187,20 @@
       html.tp-plus-docked .sizing-wrapper,
       html.tp-plus-docked .nf-player-container,
       html.tp-plus-docked .VideoContainer,
-      html.tp-plus-docked [data-uia="player"] {
+      html.tp-plus-docked [data-uia="player"],
+      html.tp-plus-docked #dv-web-player,
+      html.tp-plus-docked .atvwebplayersdk-overlays-container,
+      html.tp-plus-docked [data-testid="player-container"],
+      html.tp-plus-docked [class*="shaka-video-container"] {
         width: calc(100vw - ${SIDEBAR_WIDTH}px) !important;
         max-width: calc(100vw - ${SIDEBAR_WIDTH}px) !important;
         right: ${SIDEBAR_WIDTH}px !important;
         box-sizing: border-box !important;
       }
       html.tp-plus-docked.tp-plus-fullscreen .watch-video,
-      html.tp-plus-docked.tp-plus-fullscreen [data-uia="watch-video"] {
+      html.tp-plus-docked.tp-plus-fullscreen [data-uia="watch-video"],
+      html.tp-plus-docked.tp-plus-fullscreen #dv-web-player,
+      html.tp-plus-docked.tp-plus-fullscreen [data-testid="player-container"] {
         width: 100vw !important;
         max-width: 100vw !important;
         right: 0 !important;
@@ -126,7 +212,7 @@
   }
 
   function updateLayoutDocking() {
-    const onWatch = window.location.pathname.includes('/watch/');
+    const onWatch = isWatchPage();
     const shouldDock = onWatch && sidebarOpen;
     document.documentElement.classList.toggle('tp-plus-docked', shouldDock);
     document.documentElement.classList.toggle(
@@ -199,6 +285,20 @@
           background: #6B7280;
         }
         .edge-dot.live { background: #34D399; box-shadow: 0 0 8px rgba(52,211,153,0.7); }
+        .edge-badge {
+          min-width: 18px;
+          height: 18px;
+          border-radius: 999px;
+          background: #E5A93B;
+          color: #0B0C0E;
+          font-size: 10px;
+          font-weight: 800;
+          display: none;
+          align-items: center;
+          justify-content: center;
+          padding: 0 5px;
+        }
+        .edge-badge.show { display: flex; }
         .edge-label {
           writing-mode: vertical-rl;
           text-orientation: mixed;
@@ -493,6 +593,7 @@
 
       <button class="edge-tab hidden" id="edge-tab" type="button" title="Open Teleparty Plus Sidebar">
         <span class="edge-logo">TP</span>
+        <span class="edge-badge" id="edge-badge">0</span>
         <span class="edge-dot" id="edge-dot"></span>
         <span class="edge-label">Party</span>
       </button>
@@ -500,7 +601,7 @@
       <aside class="sidebar" id="sidebar" aria-label="Teleparty Plus Sidebar">
         <div class="sb-header">
           <div class="sb-brand">
-            <div class="sb-mark">TP</div>
+            <div class="sb-mark" id="sb-mark">TP</div>
             <div class="sb-titles">
               <div class="sb-room" id="room-title">Teleparty Plus</div>
               <div class="sb-sub">
@@ -510,6 +611,7 @@
             </div>
           </div>
           <div class="sb-head-btns">
+            <button class="icon-btn" id="sound-toggle-btn" type="button" title="Mute/Unmute Chat Sound Alerts">🔔</button>
             <button class="icon-btn" id="focus-app-btn" type="button" title="Open Party / Video Call Tab">↗</button>
             <button class="icon-btn" id="collapse-btn" type="button" title="Hide Sidebar">»</button>
           </div>
@@ -518,7 +620,7 @@
         <div class="sb-controls">
           <div class="connect-banner" id="connect-banner">
             <span id="connect-banner-text">
-              Start a room or link your Teleparty Plus tab so Play, Pause, Seek, and Chat sync live inside Netflix.
+              Start a room or link your Teleparty Plus tab so Play, Pause, Seek, and Chat sync live inside ${detectPlatform().label}.
             </span>
             <div class="btn-row">
               <button class="btn-amber" id="start-party-btn" type="button">Start Party</button>
@@ -591,10 +693,29 @@
       inviteInput.addEventListener(evtName, stopKeys);
     });
 
+    const soundToggleBtn = shadow.getElementById('sound-toggle-btn');
+    const sbMark = shadow.getElementById('sb-mark');
+    const platInfo = detectPlatform();
+    if (sbMark) {
+      sbMark.style.boxShadow = `inset 0 -3px 0 ${platInfo.color}`;
+    }
+    if (soundToggleBtn) {
+      soundToggleBtn.textContent = soundEnabled ? '🔔' : '🔕';
+      soundToggleBtn.addEventListener('click', () => {
+        soundEnabled = !soundEnabled;
+        persistSoundPref(soundEnabled);
+        soundToggleBtn.textContent = soundEnabled ? '🔔' : '🔕';
+        showToast(soundEnabled ? 'Chat notification sound ON' : 'Chat notification sound OFF');
+        if (soundEnabled) playChatChime();
+      });
+    }
+
     shadow.getElementById('collapse-btn').addEventListener('click', () => {
       setSidebarOpen(false);
     });
     shadow.getElementById('edge-tab').addEventListener('click', () => {
+      unreadCount = 0;
+      updateUnreadBadge();
       setSidebarOpen(true);
     });
     shadow.getElementById('focus-app-btn').addEventListener('click', () => {
@@ -607,10 +728,11 @@
       safeSendMessage({ type: 'NETFLIX_FOCUS_APP' });
     });
     shadow.getElementById('start-party-btn').addEventListener('click', () => {
+      const plat = detectPlatform();
       safeSendMessage({
         type: 'NETFLIX_CREATE_PARTY',
         url: window.location.href,
-        title: lastLocalState.title || 'Netflix Watch Party',
+        title: lastLocalState.title || `${plat.label} Watch Party`,
       });
       showToast(appLinked ? 'Starting watch party...' : 'Opening Teleparty Plus tab...');
     });
@@ -632,6 +754,7 @@
     });
 
     shadow.getElementById('resync-btn').addEventListener('click', () => {
+      const plat = detectPlatform();
       window.postMessage(
         { channel: 'tp-netflix-main', dir: 'iso-to-main', type: 'REQUEST_SNAPSHOT' },
         '*'
@@ -642,7 +765,7 @@
         isPlaying: lastLocalState.isPlaying,
         playbackRate: lastLocalState.playbackRate,
         url: window.location.href,
-        title: lastLocalState.title || 'Netflix Watch Party',
+        title: lastLocalState.title || `${plat.label} Watch Party`,
       });
       showToast(`Synced party to ${formatTime(lastLocalState.currentTime)}`);
     });
@@ -719,9 +842,25 @@
     document.body.removeChild(ta);
   }
 
+  function updateUnreadBadge() {
+    if (!shadow) return;
+    const badge = shadow.getElementById('edge-badge');
+    if (!badge) return;
+    if (unreadCount > 0 && !sidebarOpen) {
+      badge.textContent = unreadCount > 9 ? '9+' : String(unreadCount);
+      badge.classList.add('show');
+    } else {
+      badge.classList.remove('show');
+    }
+  }
+
   function switchTab(next) {
     activeTab = next;
     if (!shadow) return;
+    if (next === 'chat') {
+      unreadCount = 0;
+      updateUnreadBadge();
+    }
     shadow.getElementById('tab-chat').classList.toggle('active', next === 'chat');
     shadow.getElementById('tab-people').classList.toggle('active', next === 'people');
     shadow.getElementById('panel-chat').classList.toggle('active', next === 'chat');
@@ -730,8 +869,12 @@
 
   function setSidebarOpen(open) {
     sidebarOpen = Boolean(open);
+    if (sidebarOpen && activeTab === 'chat') {
+      unreadCount = 0;
+    }
     persistSidebarPref(sidebarOpen);
     applySidebarVisibility();
+    updateUnreadBadge();
     updateLayoutDocking();
   }
 
@@ -826,7 +969,7 @@
       if (connectBanner) connectBanner.classList.remove('hidden');
       if (connectBannerText) {
         connectBannerText.textContent =
-          'Your Teleparty Plus tab is linked! Start a party to create an invite link and sync Netflix automatically.';
+          `Your Teleparty Plus tab is linked! Start a party to get an 8-digit code and sync ${detectPlatform().label} automatically.`;
       }
       if (startPartyBtn) startPartyBtn.textContent = 'Start Party';
     } else {
@@ -907,10 +1050,39 @@
       }
     }
 
-    // Render Chat messages only when messages change
+    // Render Chat messages only when messages change + play chime / show toast / unread badge on new incoming messages
     const msgsEl = shadow.getElementById('msgs');
     if (msgsEl) {
       const list = Array.isArray(latestState.messages) ? latestState.messages.slice(-40) : [];
+      const newest = list.length > 0 ? list[list.length - 1] : null;
+      const newestKey = newest ? newest.id || `${newest.timestamp}-${newest.senderName}-${newest.text}` : null;
+      if (!initializedMsgTracker) {
+        initializedMsgTracker = true;
+        lastSeenMsgKey = newestKey;
+      } else if (newestKey && newestKey !== lastSeenMsgKey) {
+        let newSlice = [newest];
+        if (lastSeenMsgKey) {
+          const prevIdx = list.findIndex(
+            (m) => (m.id || `${m.timestamp}-${m.senderName}-${m.text}`) === lastSeenMsgKey
+          );
+          if (prevIdx >= 0) newSlice = list.slice(prevIdx + 1);
+        }
+        lastSeenMsgKey = newestKey;
+        const incoming = newSlice.filter(
+          (m) => m && !m.isSystem && (!latestState.selfId || m.senderId !== latestState.selfId)
+        );
+        if (incoming.length > 0) {
+          const lastIn = incoming[incoming.length - 1];
+          playChatChime();
+          const preview = String(lastIn.text || '').slice(0, 72);
+          showToast(`${lastIn.senderName || 'Watcher'}: ${preview}`);
+          if (!sidebarOpen || activeTab !== 'chat') {
+            unreadCount += incoming.length;
+            updateUnreadBadge();
+          }
+        }
+      }
+
       const msgSig = JSON.stringify(list);
       if (msgsEl.dataset.sig !== msgSig) {
         msgsEl.dataset.sig = msgSig;
@@ -920,7 +1092,7 @@
           const empty = document.createElement('div');
           empty.className = 'msg-empty';
           empty.textContent =
-            'Chat messages, friend joins, and play/pause sync alerts appear right here alongside Netflix.';
+            `Chat messages, friend joins, and play/pause sync alerts appear right here alongside ${detectPlatform().label}.`;
           msgsEl.appendChild(empty);
         } else {
           for (const m of list) {
@@ -970,7 +1142,7 @@
   });
 
   document.addEventListener('fullscreenchange', () => {
-    if (overlayHost && window.location.pathname.includes('/watch/')) {
+    if (overlayHost && isWatchPage()) {
       ensureOverlay();
       updateLayoutDocking();
     }
@@ -991,7 +1163,7 @@
       } else if (msg.type === 'EXT_OVERLAY_STATE' && msg.state) {
         appLinked = true;
         latestState = Object.assign({}, latestState, msg.state);
-        if (window.location.pathname.includes('/watch/')) {
+        if (isWatchPage()) {
           ensureOverlay();
           updateLayoutDocking();
           renderState();
@@ -999,7 +1171,7 @@
       } else if (msg.type === 'EXT_REACTION' && msg.reaction) {
         spawnBurst(msg.reaction.emoji, msg.reaction.senderName);
       } else if (msg.type === 'EXT_TOGGLE_SIDEBAR') {
-        if (window.location.pathname.includes('/watch/')) {
+        if (isWatchPage()) {
           ensureOverlay();
           setSidebarOpen(!sidebarOpen);
         }
@@ -1012,7 +1184,7 @@
   let requestedInitialState = false;
   function tickMount() {
     if (!isContextValid()) return;
-    if (window.location.pathname.includes('/watch/')) {
+    if (isWatchPage()) {
       ensureOverlay();
       updateLayoutDocking();
       if (!requestedInitialState) {

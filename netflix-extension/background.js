@@ -1,6 +1,55 @@
-const NETFLIX_QUERY = ['https://www.netflix.com/*', 'https://netflix.com/*'];
+const STREAM_QUERY = [
+  'https://*.netflix.com/*',
+  'https://*.primevideo.com/*',
+  'https://*.amazon.com/gp/video/*',
+  'https://*.amazon.in/gp/video/*',
+  'https://*.amazon.co.uk/gp/video/*',
+  'https://*.hotstar.com/*',
+  'https://*.jiohotstar.com/*',
+];
 const STORAGE_KEY_APPS = 'tp_app_tab_ids';
 const STORAGE_KEY_LAST_URL = 'tp_last_app_url';
+
+function isStreamingUrl(url) {
+  if (!url || typeof url !== 'string') return false;
+  const u = url.toLowerCase();
+  return (
+    u.includes('netflix.com') ||
+    u.includes('primevideo.com') ||
+    (u.includes('amazon.') && u.includes('/gp/video')) ||
+    u.includes('hotstar.com') ||
+    u.includes('jiohotstar.com')
+  );
+}
+
+function isStreamingWatchUrl(url) {
+  if (!url || typeof url !== 'string') return false;
+  const u = url.toLowerCase();
+  if (u.includes('netflix.com')) return u.includes('/watch/');
+  if (u.includes('primevideo.com') || (u.includes('amazon.') && u.includes('/gp/video'))) {
+    return u.includes('/detail/') || u.includes('/gp/video/detail') || u.includes('/region/');
+  }
+  if (u.includes('hotstar.com') || u.includes('jiohotstar.com')) {
+    return (
+      u.includes('/shows/') ||
+      u.includes('/movies/') ||
+      u.includes('/sports/') ||
+      u.includes('/watch')
+    );
+  }
+  return false;
+}
+
+function getPlatformName(url) {
+  const u = (url || '').toLowerCase();
+  if (u.includes('primevideo.com') || (u.includes('amazon.') && u.includes('/gp/video'))) {
+    return 'Prime Video';
+  }
+  if (u.includes('hotstar.com') || u.includes('jiohotstar.com')) {
+    return 'Hotstar';
+  }
+  return 'Netflix';
+}
 
 async function getStoredAppIds() {
   try {
@@ -21,7 +70,7 @@ async function saveAppTab(tabId, url) {
     const { tabIds } = await getStoredAppIds();
     tabIds.add(tabId);
     const update = { [STORAGE_KEY_APPS]: Array.from(tabIds) };
-    if (url && !url.includes('netflix.com')) {
+    if (url && !isStreamingUrl(url)) {
       update[STORAGE_KEY_LAST_URL] = url;
     }
     await chrome.storage.local.set(update);
@@ -60,7 +109,7 @@ async function broadcastToApps(payload) {
 }
 
 function sendToNetflixTabs(payload) {
-  chrome.tabs.query({ url: NETFLIX_QUERY }, (tabs) => {
+  chrome.tabs.query({ url: STREAM_QUERY }, (tabs) => {
     for (const tab of tabs || []) {
       if (tab.id) {
         chrome.tabs.sendMessage(tab.id, payload).catch(() => {});
@@ -97,29 +146,31 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     if (sender.tab && sender.tab.id) {
       void saveAppTab(sender.tab.id, sender.tab.url);
     }
-    chrome.tabs.query({ url: NETFLIX_QUERY }, (tabs) => {
+    chrome.tabs.query({ url: STREAM_QUERY }, (tabs) => {
       const list = tabs || [];
-      const watchTab = list.find((t) => (t.url || '').includes('/watch/')) || list[0];
+      const watchTab = list.find((t) => isStreamingWatchUrl(t.url || '')) || list[0];
       sendResponse({
         ok: true,
-        version: '1.3.0',
+        version: '1.4.0',
         netflixOpen: list.length > 0,
-        netflixWatchOpen: Boolean(watchTab && (watchTab.url || '').includes('/watch/')),
+        netflixWatchOpen: Boolean(watchTab && isStreamingWatchUrl(watchTab.url || '')),
         netflixUrl: watchTab ? watchTab.url : null,
+        platform: watchTab ? getPlatformName(watchTab.url || '') : null,
       });
     });
     return true;
   }
 
   if (msg.type === 'POPUP_GET_STATUS') {
-    Promise.all([findAppTabs(), chrome.tabs.query({ url: NETFLIX_QUERY })]).then(
-      ([appTabs, netflixTabs]) => {
-        const nList = netflixTabs || [];
-        const watchTab = nList.find((t) => (t.url || '').includes('/watch/'));
+    Promise.all([findAppTabs(), chrome.tabs.query({ url: STREAM_QUERY })]).then(
+      ([appTabs, streamTabs]) => {
+        const sList = streamTabs || [];
+        const watchTab = sList.find((t) => isStreamingWatchUrl(t.url || '')) || sList[0];
         sendResponse({
           appOpen: appTabs.length > 0,
-          netflixOpen: nList.length > 0,
-          netflixWatchOpen: Boolean(watchTab),
+          netflixOpen: sList.length > 0,
+          netflixWatchOpen: Boolean(watchTab && isStreamingWatchUrl(watchTab.url || '')),
+          platform: watchTab ? getPlatformName(watchTab.url || '') : null,
         });
       }
     );
@@ -129,7 +180,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.type === 'POPUP_TOGGLE_SIDEBAR') {
     chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
       const active = tabs && tabs[0];
-      if (active && active.id && (active.url || '').includes('netflix.com')) {
+      if (active && active.id && isStreamingUrl(active.url || '')) {
         chrome.tabs.sendMessage(active.id, { type: 'EXT_TOGGLE_SIDEBAR' }).catch(() => {});
       } else {
         sendToNetflixTabs({ type: 'EXT_TOGGLE_SIDEBAR' });
@@ -145,16 +196,16 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
 
   if (msg.type === 'POPUP_FOCUS_OR_OPEN_NETFLIX') {
-    chrome.tabs.query({ url: NETFLIX_QUERY }, (tabs) => {
+    chrome.tabs.query({ url: STREAM_QUERY }, (tabs) => {
       const list = tabs || [];
-      const watchTab = list.find((t) => (t.url || '').includes('/watch/')) || list[0];
+      const watchTab = list.find((t) => isStreamingWatchUrl(t.url || '')) || list[0];
       if (watchTab && watchTab.id) {
         chrome.tabs.update(watchTab.id, { active: true });
         if (typeof watchTab.windowId === 'number') {
           chrome.windows.update(watchTab.windowId, { focused: true }).catch(() => {});
         }
       } else {
-        chrome.tabs.create({ url: 'https://www.netflix.com' });
+        chrome.tabs.create({ url: msg.url || 'https://www.netflix.com' });
       }
       sendResponse({ ok: true });
     });
@@ -180,16 +231,16 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
 
   if (msg.type === 'APP_FOCUS_NETFLIX') {
-    chrome.tabs.query({ url: NETFLIX_QUERY }, (tabs) => {
+    chrome.tabs.query({ url: STREAM_QUERY }, (tabs) => {
       const list = tabs || [];
-      const watchTab = list.find((t) => (t.url || '').includes('/watch/')) || list[0];
+      const watchTab = list.find((t) => isStreamingWatchUrl(t.url || '')) || list[0];
       if (watchTab && watchTab.id) {
         chrome.tabs.update(watchTab.id, { active: true });
         if (typeof watchTab.windowId === 'number') {
           chrome.windows.update(watchTab.windowId, { focused: true }).catch(() => {});
         }
       } else {
-        chrome.tabs.create({ url: 'https://www.netflix.com' });
+        chrome.tabs.create({ url: msg.url || 'https://www.netflix.com' });
       }
     });
     return false;

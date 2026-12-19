@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { MessageSquare, Send, Sliders, Users } from 'lucide-react';
+import { Bell, BellOff, MessageSquare, Send, Sliders, Users } from 'lucide-react';
 import {
   CallParticipant,
   ChatMessage,
@@ -41,6 +41,9 @@ interface PartySidebarProps {
   onToggleCam: () => Promise<void>;
   onToggleMic: () => void;
   onSwitchCamera: () => Promise<void>;
+  chatSoundEnabled?: boolean;
+  onToggleChatSound?: () => void;
+  floatingCallCardsActive?: boolean;
 }
 
 type SidebarTab = 'chat' | 'peers' | 'sync';
@@ -80,6 +83,9 @@ export const PartySidebar: React.FC<PartySidebarProps> = ({
   onToggleCam,
   onToggleMic,
   onSwitchCamera,
+  chatSoundEnabled = true,
+  onToggleChatSound,
+  floatingCallCardsActive = false,
 }) => {
   const [activeTab, setActiveTab] = useState<SidebarTab>('chat');
   const [draft, setDraft] = useState('');
@@ -146,13 +152,30 @@ export const PartySidebar: React.FC<PartySidebarProps> = ({
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={onOpenConnect}
-            className="rounded-lg border border-white/[0.12] px-3 py-1.5 text-xs font-medium text-[#F4F4F5] hover:bg-white/[0.06] whitespace-nowrap shrink-0 cursor-pointer min-h-[36px]"
-          >
-            {roomActive ? 'Invite' : 'Connect'}
-          </button>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {onToggleChatSound && (
+              <button
+                type="button"
+                onClick={onToggleChatSound}
+                title={chatSoundEnabled ? 'Mute chat sound alerts' : 'Unmute chat sound alerts'}
+                aria-label={chatSoundEnabled ? 'Mute chat sound alerts' : 'Unmute chat sound alerts'}
+                className={`inline-flex items-center justify-center rounded-lg border p-1.5 cursor-pointer min-h-[36px] min-w-[36px] ${
+                  chatSoundEnabled
+                    ? 'border-white/[0.12] text-[#E5A93B] hover:bg-white/[0.06]'
+                    : 'border-white/[0.1] text-[#6B7280] hover:text-[#F4F4F5] hover:bg-white/[0.06]'
+                }`}
+              >
+                {chatSoundEnabled ? <Bell className="h-4 w-4" /> : <BellOff className="h-4 w-4" />}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onOpenConnect}
+              className="rounded-lg border border-white/[0.12] px-3 py-1.5 text-xs font-medium text-[#F4F4F5] hover:bg-white/[0.06] whitespace-nowrap shrink-0 cursor-pointer min-h-[36px]"
+            >
+              {roomActive ? 'Invite' : 'Connect'}
+            </button>
+          </div>
         </div>
 
         {/* Segmented Control */}
@@ -212,6 +235,7 @@ export const PartySidebar: React.FC<PartySidebarProps> = ({
         onToggleCam={onToggleCam}
         onToggleMic={onToggleMic}
         onSwitchCamera={onSwitchCamera}
+        hideTiles={floatingCallCardsActive}
       />
 
       {activeTab === 'chat' && (

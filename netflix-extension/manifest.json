@@ -1,32 +1,64 @@
 {
   "manifest_version": 3,
-  "name": "Teleparty Plus - Netflix Sync Bridge",
-  "version": "1.3.0",
-  "description": "Adds a docked Teleparty-style watch party sidebar directly inside Netflix with real-time Play, Pause, Seek, Chat, Reactions, and Invite Links.",
+  "name": "Teleparty Plus - Streaming Sync Bridge",
+  "version": "1.4.0",
+  "description": "Adds a docked Teleparty-style watch party sidebar inside Netflix, Amazon Prime Video, and Hotstar/JioHotstar with live Play, Pause, Seek, Chat notifications & sound, Reactions, and 8-digit Room Codes.",
   "permissions": ["tabs", "storage"],
-  "host_permissions": ["https://*.netflix.com/*"],
+  "host_permissions": [
+    "https://*.netflix.com/*",
+    "https://*.primevideo.com/*",
+    "https://*.amazon.com/gp/video/*",
+    "https://*.amazon.in/gp/video/*",
+    "https://*.amazon.co.uk/gp/video/*",
+    "https://*.hotstar.com/*",
+    "https://*.jiohotstar.com/*"
+  ],
   "action": {
     "default_popup": "popup.html",
-    "default_title": "Teleparty Plus - Netflix Sync Bridge"
+    "default_title": "Teleparty Plus - Streaming Sync Bridge"
   },
   "background": {
     "service_worker": "background.js"
   },
   "content_scripts": [
     {
-      "matches": ["https://*.netflix.com/*"],
+      "matches": [
+        "https://*.netflix.com/*",
+        "https://*.primevideo.com/*",
+        "https://*.amazon.com/gp/video/*",
+        "https://*.amazon.in/gp/video/*",
+        "https://*.amazon.co.uk/gp/video/*",
+        "https://*.hotstar.com/*",
+        "https://*.jiohotstar.com/*"
+      ],
       "js": ["content-netflix-isolated.js"],
       "run_at": "document_idle"
     },
     {
-      "matches": ["https://*.netflix.com/*"],
+      "matches": [
+        "https://*.netflix.com/*",
+        "https://*.primevideo.com/*",
+        "https://*.amazon.com/gp/video/*",
+        "https://*.amazon.in/gp/video/*",
+        "https://*.amazon.co.uk/gp/video/*",
+        "https://*.hotstar.com/*",
+        "https://*.jiohotstar.com/*"
+      ],
       "js": ["content-netflix-main.js"],
       "world": "MAIN",
       "run_at": "document_idle"
     },
     {
       "matches": ["<all_urls>"],
-      "exclude_matches": ["https://*.netflix.com/*"],
+      "exclude_matches": [
+        "https://*.netflix.com/*",
+        "https://*.primevideo.com/*",
+        "https://*.amazon.com/gp/video/*",
+        "https://*.amazon.in/gp/video/*",
+        "https://*.amazon.co.uk/gp/video/*",
+        "https://*.hotstar.com/*",
+        "https://*.jiohotstar.com/*"
+      ],
       "js": ["content-teleparty.js"],
       "run_at": "document_idle",
       "all_frames": true

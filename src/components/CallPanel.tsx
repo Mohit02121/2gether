@@ -184,6 +184,7 @@ interface CallPanelProps {
   onToggleCam: () => Promise<void>;
   onToggleMic: () => void;
   onSwitchCamera: () => Promise<void>;
+  hideTiles?: boolean;
 }
 
 export const CallPanel: React.FC<CallPanelProps> = ({
@@ -201,6 +202,7 @@ export const CallPanel: React.FC<CallPanelProps> = ({
   onToggleCam,
   onToggleMic,
   onSwitchCamera,
+  hideTiles = false,
 }) => {
   const [busy, setBusy] = useState(false);
 
@@ -270,25 +272,39 @@ export const CallPanel: React.FC<CallPanelProps> = ({
             </div>
           </div>
 
-          {remoteCallParticipants.length > 0 && (
+          {!hideTiles && remoteCallParticipants.length > 0 && (
             <div className="grid grid-cols-2 gap-2">
               {remoteCallParticipants.map((p) => (
                 <CallTile key={p.peerId} participant={p} />
               ))}
             </div>
           )}
+          {hideTiles && remoteCallParticipants.length > 0 && (
+            <p className="text-[11px] text-[#34D399]">
+              Video cards are floating over the movie stage — drag, resize, or minimize each card.
+            </p>
+          )}
         </div>
       ) : (
         <div className="space-y-2.5">
-          <div
-            className={`grid gap-2 ${
-              allParticipants.length === 1 ? 'grid-cols-1' : 'grid-cols-2'
-            }`}
-          >
-            {allParticipants.map((p) => (
-              <CallTile key={p.peerId} participant={p} />
-            ))}
-          </div>
+          {!hideTiles ? (
+            <div
+              className={`grid gap-2 ${
+                allParticipants.length === 1 ? 'grid-cols-1' : 'grid-cols-2'
+              }`}
+            >
+              {allParticipants.map((p) => (
+                <CallTile key={p.peerId} participant={p} />
+              ))}
+            </div>
+          ) : (
+            <div className="flex items-center justify-between text-[11px] text-[#9CA3AF]">
+              <span>
+                In call ({allParticipants.length}) · cards floating on stage
+              </span>
+              <span className="text-[#34D399]">Drag / Resize</span>
+            </div>
+          )}
 
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-1.5">

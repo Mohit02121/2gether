@@ -2,7 +2,7 @@ import Peer, { DataConnection } from 'peerjs';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { decodeSignalToken, encodeSignalToken } from '../lib/compression';
 import { createDemoReelStream, DemoReelHandle } from '../lib/demoReel';
-import { extractNetflixWatchInfo } from '../lib/netflix';
+import { extractStreamingWatchInfo, isStreamingMode, STREAMING_PLATFORM_META } from '../lib/streaming';
 import { generateRoomCode, isValidRoomCode, sanitizeRoomCode, toPeerJsRoomId } from '../lib/roomCode';
 import { extractYouTubeVideoId } from '../lib/youtube';
 import {
@@ -477,7 +477,7 @@ export function useTelepartyP2P(videoRef: React.RefObject<HTMLVideoElement | nul
         playbackRate: packet.playbackRate,
       };
 
-      if (mediaRef.current.mode === 'youtube' || mediaRef.current.mode === 'netflix') {
+      if (mediaRef.current.mode === 'youtube' || isStreamingMode(mediaRef.current.mode)) {
         setRemoteSyncCommand({
           isPlaying: packet.isPlaying,
           currentTime: targetTime,
@@ -486,7 +486,9 @@ export function useTelepartyP2P(videoRef: React.RefObject<HTMLVideoElement | nul
           nonce: Date.now() + Math.random(),
         });
         if (packet.action !== 'heartbeat') {
-          const label = mediaRef.current.mode === 'netflix' ? 'Netflix' : 'YouTube';
+          const label = isStreamingMode(mediaRef.current.mode)
+            ? STREAMING_PLATFORM_META[mediaRef.current.mode].shortLabel
+            : 'YouTube';
           appendSyncLog(packet.senderName, packet.action, `${label} t=${targetTime.toFixed(1)}s`);
         }
         return;
@@ -2172,7 +2174,7 @@ export function useTelepartyP2P(videoRef: React.RefObject<HTMLVideoElement | nul
       setRemoteMediaStream(null);
       const trimmed = url.trim();
       const ytId = extractYouTubeVideoId(trimmed);
-      const netflixInfo = ytId ? null : extractNetflixWatchInfo(trimmed);
+      const streamInfo = ytId ? null : extractStreamingWatchInfo(trimmed);
 
       const nextMedia: MediaDescriptor = ytId
         ? {
@@ -2181,13 +2183,15 @@ export function useTelepartyP2P(videoRef: React.RefObject<HTMLVideoElement | nul
             url: ytId,
             isBroadcastingStream: false,
           }
-        : netflixInfo
+        : streamInfo
           ? {
-              mode: 'netflix',
+              mode: streamInfo.platform,
               title:
                 title?.trim() ||
-                (netflixInfo.id === 'home' ? 'Netflix Watch Party' : `Netflix Title #${netflixInfo.id}`),
-              url: netflixInfo.url,
+                (streamInfo.id === 'home'
+                  ? streamInfo.label
+                  : `${streamInfo.shortLabel} Title #${streamInfo.id}`),
+              url: streamInfo.url,
               isBroadcastingStream: false,
             }
           : {

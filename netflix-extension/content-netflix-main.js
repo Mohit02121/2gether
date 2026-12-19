@@ -4,7 +4,56 @@
   let lastEmitAt = 0;
   let lastUrl = window.location.href;
 
+  function detectPlatform() {
+    const h = window.location.hostname.toLowerCase();
+    if (h.includes('primevideo.com') || (h.includes('amazon.') && window.location.pathname.includes('/gp/video'))) {
+      return 'prime';
+    }
+    if (h.includes('hotstar.com') || h.includes('jiohotstar.com')) {
+      return 'hotstar';
+    }
+    return 'netflix';
+  }
+
+  function isWatchPage() {
+    const p = window.location.pathname.toLowerCase();
+    const plat = detectPlatform();
+    if (plat === 'netflix') return p.includes('/watch/');
+    if (plat === 'prime') {
+      return Boolean(findBestVideo()) || p.includes('/detail/') || p.includes('/gp/video/detail');
+    }
+    if (plat === 'hotstar') {
+      return (
+        Boolean(findBestVideo()) ||
+        p.includes('/shows/') ||
+        p.includes('/movies/') ||
+        p.includes('/sports/') ||
+        p.includes('/watch')
+      );
+    }
+    return false;
+  }
+
+  function findBestVideo() {
+    const list = Array.from(document.querySelectorAll('video'));
+    if (list.length === 0) return null;
+    let best = null;
+    let bestArea = 0;
+    for (const v of list) {
+      const rect = v.getBoundingClientRect();
+      const area = Math.max(0, rect.width) * Math.max(0, rect.height);
+      const hasSrc = Boolean(v.currentSrc || v.src || v.readyState > 0);
+      const score = area + (hasSrc ? 10000 : 0);
+      if (score > bestArea) {
+        bestArea = score;
+        best = v;
+      }
+    }
+    return best || list[0];
+  }
+
   function getNetflixPlayer() {
+    if (detectPlatform() !== 'netflix') return null;
     try {
       const api =
         window.netflix &&
@@ -23,21 +72,63 @@
   }
 
   function getTitle() {
+    const plat = detectPlatform();
     try {
-      const titleEl = document.querySelector('[data-uia="video-title"]');
-      if (titleEl && titleEl.textContent) {
-        const clean = titleEl.textContent.replace(/\s+/g, ' ').trim();
-        if (clean) return clean;
+      if (plat === 'netflix') {
+        const titleEl = document.querySelector('[data-uia="video-title"]');
+        if (titleEl && titleEl.textContent) {
+          const clean = titleEl.textContent.replace(/\s+/g, ' ').trim();
+          if (clean) return clean;
+        }
+        const docTitle = (document.title || '').replace(/\s*-\s*Netflix$/i, '').trim();
+        return docTitle && docTitle !== 'Netflix' ? docTitle : '';
       }
-      const docTitle = (document.title || '').replace(/\s*-\s*Netflix$/i, '').trim();
-      return docTitle && docTitle !== 'Netflix' ? docTitle : '';
+
+      if (plat === 'prime') {
+        const selectors = [
+          '.atvwebplayersdk-title-text',
+          '[data-testid="title"]',
+          'h1[data-automation-id="title"]',
+        ];
+        for (const sel of selectors) {
+          const el = document.querySelector(sel);
+          if (el && el.textContent) {
+            const clean = el.textContent.replace(/\s+/g, ' ').trim();
+            if (clean) return clean;
+          }
+        }
+        const docTitle = (document.title || '')
+          .replace(/\s*[-|]\s*(Prime Video|Amazon Prime Video|Amazon\.[a-z.]+).*$/i, '')
+          .trim();
+        return docTitle && !/prime video/i.test(docTitle) ? docTitle : '';
+      }
+
+      if (plat === 'hotstar') {
+        const selectors = [
+          'h1',
+          '[data-testid="title"]',
+          '[class*="title"]',
+        ];
+        for (const sel of selectors) {
+          const el = document.querySelector(sel);
+          if (el && el.textContent) {
+            const clean = el.textContent.replace(/\s+/g, ' ').trim();
+            if (clean && clean.length < 90 && !/^(jio)?hotstar$/i.test(clean)) return clean;
+          }
+        }
+        const docTitle = (document.title || '')
+          .replace(/\s*[-|]\s*(JioHotstar|Disney\+\s*Hotstar|Hotstar).*$/i, '')
+          .trim();
+        return docTitle && !/^(jio)?hotstar$/i.test(docTitle) ? docTitle : '';
+      }
+      return '';
     } catch {
       return '';
     }
   }
 
   function getSnapshot(overridePlaying) {
-    const video = activeVideo || document.querySelector('video');
+    const video = activeVideo && document.contains(activeVideo) ? activeVideo : findBestVideo();
     const player = getNetflixPlayer();
     const isPlaying =
       typeof overridePlaying === 'boolean'
@@ -58,6 +149,7 @@
     const playbackRate = Number(video ? video.playbackRate || 1 : 1);
 
     return {
+      platform: detectPlatform(),
       isPlaying,
       currentTime: Number.isFinite(currentTime) ? currentTime : 0,
       duration: Number.isFinite(duration) ? duration : 0,
@@ -118,7 +210,7 @@
   }
 
   function applyCommand(cmd, allowEmit) {
-    const video = activeVideo || document.querySelector('video');
+    const video = activeVideo && document.contains(activeVideo) ? activeVideo : findBestVideo();
     const player = getNetflixPlayer();
     if (!allowEmit) {
       suppressUntil = performance.now() + 1400;
@@ -189,13 +281,13 @@
   });
 
   setInterval(() => {
-    const v = document.querySelector('video');
+    const v = findBestVideo();
     if (v && v !== activeVideo) {
       bindVideo(v);
     }
     if (window.location.href !== lastUrl) {
       lastUrl = window.location.href;
-      if (window.location.pathname.includes('/watch/')) {
+      if (isWatchPage()) {
         emitEvent('tick');
       }
     }

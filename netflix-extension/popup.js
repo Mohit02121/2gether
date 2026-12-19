@@ -26,11 +26,12 @@
       }
 
       if (netflixStatusEl) {
+        const siteName = resp.platform || 'Streaming';
         if (resp.netflixWatchOpen) {
-          netflixStatusEl.textContent = 'Video ready';
+          netflixStatusEl.textContent = `${siteName} ready`;
           netflixStatusEl.className = 'status ok';
         } else if (resp.netflixOpen) {
-          netflixStatusEl.textContent = 'Open a video';
+          netflixStatusEl.textContent = `${siteName} · open video`;
           netflixStatusEl.className = 'status warn';
         } else {
           netflixStatusEl.textContent = 'Not open';

@@ -7,6 +7,8 @@ export type MediaMode =
   | 'url'
   | 'youtube'
   | 'netflix'
+  | 'prime'
+  | 'hotstar'
   | 'local-file'
   | 'screen-share'
   | 'demo-reel'
