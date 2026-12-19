@@ -1,7 +1,9 @@
+import Peer, { DataConnection } from 'peerjs';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { decodeSignalToken, encodeSignalToken } from '../lib/compression';
 import { createDemoReelStream, DemoReelHandle } from '../lib/demoReel';
 import { extractNetflixWatchInfo } from '../lib/netflix';
+import { generateRoomCode, isValidRoomCode, sanitizeRoomCode, toPeerJsRoomId } from '../lib/roomCode';
 import { extractYouTubeVideoId } from '../lib/youtube';
 import {
   CallParticipant,
@@ -164,6 +166,8 @@ export function useTelepartyP2P(videoRef: React.RefObject<HTMLVideoElement | nul
   const [controlPolicy, setControlPolicy] = useState<ControlPolicy>('everyone');
 
   const [peers, setPeers] = useState<PeerInfo[]>([]);
+  const [roomCode, setRoomCode] = useState<string>('');
+  const [roomCodeStatus, setRoomCodeStatus] = useState<'idle' | 'opening' | 'ready' | 'joining' | 'error'>('idle');
   const [inviteSlots, setInviteSlots] = useState<PendingInviteSlot[]>([]);
   const [guestReturnToken, setGuestReturnToken] = useState<string>('');
   const [guestConnectionState, setGuestConnectionState] = useState<RTCPeerConnectionState | 'idle'>('idle');
@@ -237,6 +241,7 @@ export function useTelepartyP2P(videoRef: React.RefObject<HTMLVideoElement | nul
   });
   const broadcastChannelRef = useRef<BroadcastChannel | null>(null);
   const localRoomIdRef = useRef<string>(randomId('room'));
+  const signalPeerRef = useRef<Peer | null>(null);
   const [remoteSyncCommand, setRemoteSyncCommand] = useState<{
     isPlaying: boolean;
     currentTime: number;
@@ -1356,6 +1361,390 @@ export function useTelepartyP2P(videoRef: React.RefObject<HTMLVideoElement | nul
     [attachDataChannelHandlers, createPeerEntry, flushRemoteCallParticipants, selfColor, selfId]
   );
 
+  const destroySignalPeer = useCallback(() => {
+    if (signalPeerRef.current) {
+      try {
+        signalPeerRef.current.destroy();
+      } catch {
+        // ignore
+      }
+      signalPeerRef.current = null;
+    }
+  }, []);
+
+  // Host creates a room identified by a single numeric code (1–8 digits) via automatic PeerJS signaling
+  const createPartyWithRoomCode = useCallback(
+    async (customRoomName?: string, desiredCode?: string): Promise<string> => {
+      if (customRoomName?.trim()) {
+        setRoomName(customRoomName.trim());
+        roomNameRef.current = customRoomName.trim();
+      }
+      const cleanedCustom = desiredCode ? sanitizeRoomCode(desiredCode) : '';
+      if (desiredCode && desiredCode.trim() !== '' && !isValidRoomCode(cleanedCustom)) {
+        throw new Error('Room code must be numbers only (1 to 8 digits).');
+      }
+
+      destroySignalPeer();
+      connectionsRef.current.forEach((c) => c.pc.close());
+      connectionsRef.current.clear();
+      remoteCallMapRef.current.clear();
+      flushRemoteCallParticipants();
+
+      setRole('host');
+      roleRef.current = 'host';
+      setRoomCodeStatus('opening');
+
+      const openPeerForCode = (code: string): Promise<Peer> =>
+        new Promise((resolve, reject) => {
+          const peer = new Peer(toPeerJsRoomId(code), { debug: 0 });
+          let settled = false;
+          const timer = window.setTimeout(() => {
+            if (settled) return;
+            settled = true;
+            try {
+              peer.destroy();
+            } catch {
+              // ignore
+            }
+            reject(new Error('Signaling server timed out. Check your internet or use the Manual Fallback below.'));
+          }, 10000);
+
+          peer.on('open', () => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            resolve(peer);
+          });
+
+          peer.on('error', (err) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            try {
+              peer.destroy();
+            } catch {
+              // ignore
+            }
+            reject(err);
+          });
+        });
+
+      let chosenCode = cleanedCustom || generateRoomCode();
+      let hostPeer: Peer | null = null;
+      const maxAttempts = cleanedCustom ? 1 : 3;
+
+      for (let attempt = 0; attempt < maxAttempts; attempt++) {
+        try {
+          hostPeer = await openPeerForCode(chosenCode);
+          break;
+        } catch (err) {
+          const errType = (err as { type?: string })?.type;
+          if (errType === 'unavailable-id') {
+            if (cleanedCustom) {
+              setRoomCodeStatus('error');
+              throw new Error(`Room code ${chosenCode} is already in use. Choose another number.`);
+            }
+            chosenCode = generateRoomCode();
+            continue;
+          }
+          setRoomCodeStatus('error');
+          throw new Error(
+            err instanceof Error
+              ? err.message
+              : 'Could not reach room signaling service. Try again or use Manual Fallback.'
+          );
+        }
+      }
+
+      if (!hostPeer) {
+        setRoomCodeStatus('error');
+        throw new Error('Could not allocate an available 8-digit room code. Please try again.');
+      }
+
+      signalPeerRef.current = hostPeer;
+      setRoomCode(chosenCode);
+      setRoomCodeStatus('ready');
+      setRoomActive(true);
+      roomActiveRef.current = true;
+      setRemoteMediaStream(null);
+      setPeers([
+        {
+          id: selfId,
+          name: displayNameRef.current,
+          color: selfColor,
+          role: 'host',
+          connectionState: 'connected',
+          dataChannelState: 'open',
+          rttMs: 0,
+          driftMs: 0,
+        },
+      ]);
+
+      hostPeer.on('connection', (conn: DataConnection) => {
+        const slotId = randomId('slot');
+        const entry = createPeerEntry(slotId, 'guest');
+        attachActiveLocalStreamsToEntry(entry);
+
+        const dc = entry.pc.createDataChannel('teleparty-sync', { ordered: true });
+        attachDataChannelHandlers(entry, dc);
+
+        conn.on('data', async (raw) => {
+          const msg = raw as {
+            type?: string;
+            peerId?: string;
+            name?: string;
+            color?: string;
+            sdp?: string;
+            slotId?: string;
+          };
+          if (!msg || typeof msg !== 'object') return;
+
+          if (msg.type === 'tp:join-request') {
+            try {
+              if (msg.peerId) entry.peerId = msg.peerId;
+              if (msg.name) entry.name = msg.name;
+              if (msg.color) entry.color = msg.color;
+
+              const offer = await entry.pc.createOffer();
+              const gatherPromise = waitForIceGathering(entry.pc);
+              await entry.pc.setLocalDescription(offer);
+              await gatherPromise;
+
+              const sdp = entry.pc.localDescription!.sdp;
+              setIceDiagnostic(summarizeSdpCandidates(sdp));
+
+              conn.send({
+                type: 'tp:offer',
+                slotId,
+                sdp,
+                peerId: selfId,
+                name: displayNameRef.current,
+                color: selfColor,
+                roomName: roomNameRef.current,
+              });
+            } catch {
+              // ignore transient offer error
+            }
+          } else if (msg.type === 'tp:answer' && msg.sdp) {
+            try {
+              if (msg.peerId) entry.peerId = msg.peerId;
+              if (msg.name) entry.name = msg.name;
+              if (msg.color) entry.color = msg.color;
+              await entry.pc.setRemoteDescription({ type: 'answer', sdp: msg.sdp });
+              window.setTimeout(() => {
+                try {
+                  conn.close();
+                } catch {
+                  // ignore
+                }
+              }, 2000);
+            } catch {
+              // ignore transient answer error
+            }
+          }
+        });
+      });
+
+      hostPeer.on('error', () => {
+        // Non-fatal post-open signaling warnings
+      });
+
+      appendSystemMessage(`Party "${roomNameRef.current}" ready. Share Room Code: ${chosenCode}`);
+      return chosenCode;
+    },
+    [
+      appendSystemMessage,
+      attachActiveLocalStreamsToEntry,
+      attachDataChannelHandlers,
+      createPeerEntry,
+      destroySignalPeer,
+      flushRemoteCallParticipants,
+      selfColor,
+      selfId,
+    ]
+  );
+
+  // Guest joins a room automatically using only the Host's 1–8 digit numeric code
+  const joinWithRoomCode = useCallback(
+    async (rawCode: string): Promise<void> => {
+      const code = sanitizeRoomCode(rawCode);
+      if (!isValidRoomCode(code)) {
+        throw new Error('Please enter a valid numeric room code (1 to 8 digits).');
+      }
+
+      destroySignalPeer();
+      connectionsRef.current.forEach((c) => c.pc.close());
+      connectionsRef.current.clear();
+      remoteCallMapRef.current.clear();
+      flushRemoteCallParticipants();
+
+      setRole('guest');
+      roleRef.current = 'guest';
+      setRoomCode(code);
+      setRoomCodeStatus('joining');
+      setGuestConnectionState('connecting');
+
+      await new Promise<void>((resolve, reject) => {
+        const guestPeer = new Peer({ debug: 0 });
+        signalPeerRef.current = guestPeer;
+        let settled = false;
+        let activeEntry: InternalPeerConn | null = null;
+
+        const fail = (message: string) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timeoutId);
+          setRoomCodeStatus('error');
+          setGuestConnectionState('failed');
+          destroySignalPeer();
+          reject(new Error(message));
+        };
+
+        const timeoutId = window.setTimeout(() => {
+          fail(`Could not reach room ${code}. Double-check the number and make sure the Host's party is open.`);
+        }, 12000);
+
+        guestPeer.on('error', (err) => {
+          const errType = (err as { type?: string })?.type;
+          if (errType === 'peer-unavailable') {
+            fail(`Room code ${code} not found. Check the digits and confirm the Host's room is active.`);
+          } else {
+            fail(
+              err instanceof Error
+                ? err.message
+                : 'Unable to connect to room signaling service. Try again or use Manual Fallback.'
+            );
+          }
+        });
+
+        guestPeer.on('open', () => {
+          const conn = guestPeer.connect(toPeerJsRoomId(code), { reliable: true });
+
+          conn.on('open', () => {
+            conn.send({
+              type: 'tp:join-request',
+              peerId: selfId,
+              name: displayNameRef.current,
+              color: selfColor,
+            });
+          });
+
+          conn.on('data', async (raw) => {
+            const msg = raw as {
+              type?: string;
+              slotId?: string;
+              sdp?: string;
+              peerId?: string;
+              name?: string;
+              color?: string;
+              roomName?: string;
+            };
+            if (!msg || msg.type !== 'tp:offer' || !msg.sdp || !msg.slotId) return;
+
+            try {
+              setRoomName(msg.roomName || 'Watch Party');
+              roomNameRef.current = msg.roomName || 'Watch Party';
+              setRoomActive(true);
+              roomActiveRef.current = true;
+
+              const entry = createPeerEntry(msg.slotId, 'host');
+              activeEntry = entry;
+              entry.peerId = msg.peerId || 'host';
+              entry.name = msg.name || 'Host';
+              entry.color = msg.color || '#E5A93B';
+
+              entry.pc.ondatachannel = (ev) => {
+                attachDataChannelHandlers(entry, ev.channel);
+                const prevOpen = ev.channel.onopen;
+                ev.channel.onopen = (openEv) => {
+                  if (typeof prevOpen === 'function') {
+                    prevOpen.call(ev.channel, openEv);
+                  }
+                  // Direct WebRTC DataChannel is now open; close temporary signaling socket
+                  window.setTimeout(() => {
+                    destroySignalPeer();
+                  }, 1500);
+                };
+              };
+
+              await entry.pc.setRemoteDescription({ type: 'offer', sdp: msg.sdp });
+
+              if (localCallStreamRef.current && isInCallRef.current) {
+                localCallStreamRef.current.getTracks().forEach((track) => {
+                  entry.callSenders.push(entry.pc.addTrack(track, localCallStreamRef.current!));
+                });
+              }
+
+              const answer = await entry.pc.createAnswer();
+              const gatherPromise = waitForIceGathering(entry.pc);
+              await entry.pc.setLocalDescription(answer);
+              await gatherPromise;
+
+              const answerSdp = entry.pc.localDescription!.sdp;
+              setIceDiagnostic(summarizeSdpCandidates(answerSdp));
+
+              conn.send({
+                type: 'tp:answer',
+                slotId: msg.slotId,
+                sdp: answerSdp,
+                peerId: selfId,
+                name: displayNameRef.current,
+                color: selfColor,
+              });
+
+              setPeers([
+                {
+                  id: entry.peerId,
+                  name: entry.name,
+                  color: entry.color,
+                  role: 'host',
+                  connectionState: 'connecting',
+                  dataChannelState: 'connecting',
+                  rttMs: null,
+                  driftMs: null,
+                },
+                {
+                  id: selfId,
+                  name: displayNameRef.current,
+                  color: selfColor,
+                  role: 'guest',
+                  connectionState: 'connected',
+                  dataChannelState: 'open',
+                  rttMs: 0,
+                  driftMs: 0,
+                },
+              ]);
+
+              if (!settled) {
+                settled = true;
+                clearTimeout(timeoutId);
+                setRoomCodeStatus('ready');
+                resolve();
+              }
+            } catch (err) {
+              if (activeEntry) {
+                activeEntry.pc.close();
+              }
+              fail(err instanceof Error ? err.message : 'Failed to complete WebRTC handshake.');
+            }
+          });
+
+          conn.on('error', () => {
+            fail(`Could not connect to room ${code}.`);
+          });
+        });
+      });
+    },
+    [
+      attachDataChannelHandlers,
+      createPeerEntry,
+      destroySignalPeer,
+      flushRemoteCallParticipants,
+      selfColor,
+      selfId,
+    ]
+  );
+
   // Same-browser tab discovery & 1-click WebRTC auto-handshake via BroadcastChannel
   useEffect(() => {
     if (typeof BroadcastChannel === 'undefined') return;
@@ -2008,12 +2397,15 @@ export function useTelepartyP2P(videoRef: React.RefObject<HTMLVideoElement | nul
   );
 
   const disconnectParty = useCallback(async () => {
+    destroySignalPeer();
     await leaveCall();
     await stopLocalBroadcast();
     connectionsRef.current.forEach((c) => c.pc.close());
     connectionsRef.current.clear();
     remoteCallMapRef.current.clear();
     flushRemoteCallParticipants();
+    setRoomCode('');
+    setRoomCodeStatus('idle');
     setInviteSlots([]);
     setGuestReturnToken('');
     setGuestConnectionState('idle');
@@ -2022,10 +2414,11 @@ export function useTelepartyP2P(videoRef: React.RefObject<HTMLVideoElement | nul
     setPeers([]);
     setMedia({ mode: 'none', title: 'No media loaded', isBroadcastingStream: false });
     appendSystemMessage('Left watch party.');
-  }, [appendSystemMessage, flushRemoteCallParticipants, leaveCall, stopLocalBroadcast]);
+  }, [appendSystemMessage, destroySignalPeer, flushRemoteCallParticipants, leaveCall, stopLocalBroadcast]);
 
   useEffect(() => {
     return () => {
+      destroySignalPeer();
       if (demoReelRef.current) {
         demoReelRef.current.stop();
       }
@@ -2035,7 +2428,7 @@ export function useTelepartyP2P(videoRef: React.RefObject<HTMLVideoElement | nul
       connectionsRef.current.forEach((c) => c.pc.close());
       connectionsRef.current.clear();
     };
-  }, []);
+  }, [destroySignalPeer]);
 
   const canControlPlayback = role === 'host' || controlPolicy === 'everyone';
 
@@ -2052,6 +2445,8 @@ export function useTelepartyP2P(videoRef: React.RefObject<HTMLVideoElement | nul
     updateControlPolicy,
     canControlPlayback,
     peers,
+    roomCode,
+    roomCodeStatus,
     inviteSlots,
     guestReturnToken,
     guestConnectionState,
@@ -2080,6 +2475,8 @@ export function useTelepartyP2P(videoRef: React.RefObject<HTMLVideoElement | nul
     syncLogs,
     lastDriftMs,
     remoteSyncCommand,
+    createPartyWithRoomCode,
+    joinWithRoomCode,
     createPartyRoom,
     createAdditionalInvite,
     acceptGuestReturnToken,

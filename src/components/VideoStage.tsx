@@ -41,6 +41,7 @@ interface VideoStageProps {
   canControlPlayback: boolean;
   role: PeerRole;
   roomActive?: boolean;
+  roomCode?: string;
   controlPolicy?: ControlPolicy;
   peers?: PeerInfo[];
   inviteUrl?: string;
@@ -111,6 +112,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
   canControlPlayback,
   role,
   roomActive = false,
+  roomCode = '',
   controlPolicy = 'everyone',
   peers = [],
   inviteUrl = '',
@@ -299,6 +301,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
         state: {
           roomName,
           roomActive,
+          roomCode,
           role,
           controlPolicy,
           peerCount,
@@ -474,10 +477,11 @@ export const VideoStage: React.FC<VideoStageProps> = ({
     peers,
     role,
     roomActive,
+    roomCode,
     roomName,
   ]);
 
-  // Forward live room chat, peer roster, invite link & status into Netflix sidebar whenever updated
+  // Forward live room chat, peer roster, room code & status into Netflix sidebar whenever updated
   useEffect(() => {
     if (!netflixExtConnected) return;
     pushOverlayState();
@@ -490,6 +494,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
     peers,
     role,
     roomActive,
+    roomCode,
     roomName,
   ]);
 

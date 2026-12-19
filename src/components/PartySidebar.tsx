@@ -8,12 +8,14 @@ import {
   PeerRole,
   SyncLogEntry,
 } from '../types/teleparty';
+import { formatRoomCode } from '../lib/roomCode';
 import { CallPanel } from './CallPanel';
 
 interface PartySidebarProps {
   roomName: string;
   role: PeerRole;
   roomActive: boolean;
+  roomCode?: string;
   displayName: string;
   onChangeDisplayName: (name: string) => void;
   controlPolicy: ControlPolicy;
@@ -52,6 +54,7 @@ export const PartySidebar: React.FC<PartySidebarProps> = ({
   roomName,
   role,
   roomActive,
+  roomCode = '',
   displayName,
   onChangeDisplayName,
   controlPolicy,
@@ -120,8 +123,16 @@ export const PartySidebar: React.FC<PartySidebarProps> = ({
             <h2 className="font-display text-sm font-semibold text-[#F4F4F5] truncate">
               {roomActive ? roomName : 'Solo Preview'}
             </h2>
-            <div className="mt-0.5 flex items-center gap-2 text-xs text-[#9CA3AF]">
+            <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[#9CA3AF]">
               <span>{roomActive ? (role === 'host' ? 'Host' : 'Guest') : 'Offline'}</span>
+              {roomActive && roomCode && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="font-mono font-semibold text-[#E5A93B] tabular-nums">
+                    Code {formatRoomCode(roomCode)}
+                  </span>
+                </>
+              )}
               <span aria-hidden="true">·</span>
               <span className="font-mono tabular-nums">
                 {peers.length || 1} {peers.length === 1 ? 'viewer' : 'viewers'}

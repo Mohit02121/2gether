@@ -65,6 +65,7 @@
   let latestState = {
     roomName: 'Teleparty Plus',
     roomActive: false,
+    roomCode: '',
     role: 'host',
     controlPolicy: 'everyone',
     peerCount: 1,
@@ -647,22 +648,23 @@
     });
 
     const copyInvite = (btn) => {
-      if (!latestState.inviteUrl) return;
+      const valueToCopy = latestState.roomCode || latestState.inviteUrl;
+      if (!valueToCopy) return;
       const done = () => {
         const prev = btn.textContent;
         btn.textContent = 'Copied!';
-        showToast('Invite link copied!');
+        showToast(latestState.roomCode ? `Room code ${latestState.roomCode} copied!` : 'Invite link copied!');
         window.setTimeout(() => {
           btn.textContent = prev;
         }, 1600);
       };
       if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(latestState.inviteUrl).then(done).catch(() => {
-          fallbackCopy(latestState.inviteUrl);
+        navigator.clipboard.writeText(valueToCopy).then(done).catch(() => {
+          fallbackCopy(valueToCopy);
           done();
         });
       } else {
-        fallbackCopy(latestState.inviteUrl);
+        fallbackCopy(valueToCopy);
         done();
       }
     };
@@ -839,10 +841,15 @@
       if (startPartyBtn) startPartyBtn.textContent = 'Start Party';
     }
 
-    const hasInvite = Boolean(latestState.inviteUrl);
-    if (copyTopBtn) copyTopBtn.style.display = hasInvite ? 'inline-block' : 'none';
-    if (inviteBox) inviteBox.style.display = hasInvite ? 'flex' : 'none';
-    if (inviteInput && hasInvite) inviteInput.value = latestState.inviteUrl;
+    const hasShareable = Boolean(latestState.roomCode || latestState.inviteUrl);
+    if (copyTopBtn) {
+      copyTopBtn.style.display = hasShareable ? 'inline-block' : 'none';
+      copyTopBtn.textContent = latestState.roomCode ? `Code ${latestState.roomCode}` : 'Copy Link';
+    }
+    if (inviteBox) inviteBox.style.display = hasShareable ? 'flex' : 'none';
+    if (inviteInput && hasShareable) {
+      inviteInput.value = latestState.roomCode || latestState.inviteUrl;
+    }
 
     if (policyRow) {
       policyRow.style.display = latestState.roomActive && latestState.role === 'host' ? 'flex' : 'none';

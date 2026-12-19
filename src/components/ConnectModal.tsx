@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Check, ChevronDown, Copy, LogOut, Plus, RefreshCw, Share2, X } from 'lucide-react';
+import { Check, ChevronDown, Copy, Hash, LogOut, Plus, RefreshCw, Share2, X } from 'lucide-react';
 import { TurnConfig } from '../hooks/useTelepartyP2P';
+import { formatRoomCode, isValidRoomCode, sanitizeRoomCode } from '../lib/roomCode';
 import { LocalTabRoom, PeerRole, PendingInviteSlot } from '../types/teleparty';
 
 interface ConnectModalProps {
@@ -12,14 +13,19 @@ interface ConnectModalProps {
   displayName: string;
   setDisplayName: (name: string) => void;
   roomActive: boolean;
+  roomCode: string;
+  roomCodeStatus: 'idle' | 'opening' | 'ready' | 'joining' | 'error';
   inviteSlots: PendingInviteSlot[];
   guestReturnToken: string;
   guestConnectionState: RTCPeerConnectionState | 'idle';
   localTabRooms: LocalTabRoom[];
+  initialRoomCode?: string;
   initialInviteToken?: string;
   iceDiagnostic: string;
   turnConfig: TurnConfig;
   onUpdateTurnConfig: (cfg: TurnConfig) => void;
+  onCreatePartyWithCode: (customRoomName?: string, desiredCode?: string) => Promise<string>;
+  onJoinWithRoomCode: (code: string) => Promise<void>;
   onCreateParty: (customRoomName?: string) => Promise<PendingInviteSlot>;
   onCreateAdditionalInvite: () => Promise<PendingInviteSlot>;
   onAcceptReturnToken: (token: string, slotId?: string) => Promise<void>;
@@ -37,14 +43,19 @@ export const ConnectModal: React.FC<ConnectModalProps> = ({
   displayName,
   setDisplayName,
   roomActive,
+  roomCode,
+  roomCodeStatus,
   inviteSlots,
   guestReturnToken,
   guestConnectionState,
   localTabRooms,
+  initialRoomCode,
   initialInviteToken,
   iceDiagnostic,
   turnConfig,
   onUpdateTurnConfig,
+  onCreatePartyWithCode,
+  onJoinWithRoomCode,
   onCreateParty,
   onCreateAdditionalInvite,
   onAcceptReturnToken,
@@ -52,20 +63,49 @@ export const ConnectModal: React.FC<ConnectModalProps> = ({
   onJoinLocalTabRoom,
   onDisconnect,
 }) => {
-  const [modeTab, setModeTab] = useState<'host' | 'join'>(initialInviteToken ? 'join' : 'host');
+  const [modeTab, setModeTab] = useState<'host' | 'join'>(
+    initialRoomCode || initialInviteToken ? 'join' : 'host'
+  );
+  const [customHostCode, setCustomHostCode] = useState('');
+  const [joinCodeInput, setJoinCodeInput] = useState(
+    initialRoomCode ? sanitizeRoomCode(initialRoomCode) : ''
+  );
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [showManualFallback, setShowManualFallback] = useState(Boolean(initialInviteToken));
   const [showTurnPanel, setShowTurnPanel] = useState(false);
 
   const [returnInputs, setReturnInputs] = useState<Record<string, string>>({});
   const [joinTokenInput, setJoinTokenInput] = useState<string>(initialInviteToken || '');
+  const processedCodeRef = useRef<string | undefined>(undefined);
   const processedInviteRef = useRef<string | undefined>(undefined);
+
+  useEffect(() => {
+    if (initialRoomCode && processedCodeRef.current !== initialRoomCode) {
+      const clean = sanitizeRoomCode(initialRoomCode);
+      processedCodeRef.current = initialRoomCode;
+      if (isValidRoomCode(clean)) {
+        setModeTab('join');
+        setJoinCodeInput(clean);
+        if (!roomActive) {
+          setBusy(true);
+          setErrorMsg(null);
+          void onJoinWithRoomCode(clean)
+            .catch((err) => {
+              setErrorMsg(err instanceof Error ? err.message : 'Could not join room code.');
+            })
+            .finally(() => setBusy(false));
+        }
+      }
+    }
+  }, [initialRoomCode, onJoinWithRoomCode, roomActive]);
 
   useEffect(() => {
     if (initialInviteToken && processedInviteRef.current !== initialInviteToken) {
       processedInviteRef.current = initialInviteToken;
       setModeTab('join');
+      setShowManualFallback(true);
       setJoinTokenInput(initialInviteToken);
       if (!roomActive && !guestReturnToken) {
         setBusy(true);
@@ -81,7 +121,7 @@ export const ConnectModal: React.FC<ConnectModalProps> = ({
 
   useEffect(() => {
     if (roomActive && role === 'guest' && guestConnectionState === 'connected' && isOpen) {
-      const t = window.setTimeout(() => onClose(), 900);
+      const t = window.setTimeout(() => onClose(), 800);
       return () => clearTimeout(t);
     }
   }, [guestConnectionState, isOpen, onClose, role, roomActive]);
@@ -92,6 +132,11 @@ export const ConnectModal: React.FC<ConnectModalProps> = ({
   const isLocalhostOrigin =
     typeof window !== 'undefined' &&
     (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
+
+  const shareUrl =
+    roomCode && typeof window !== 'undefined'
+      ? `${window.location.origin}${window.location.pathname}#room=${roomCode}`
+      : '';
 
   const copyText = async (key: string, text: string) => {
     setErrorMsg(null);
@@ -129,7 +174,7 @@ export const ConnectModal: React.FC<ConnectModalProps> = ({
       setCopiedKey(key);
       window.setTimeout(() => setCopiedKey(null), 1800);
     } else {
-      setErrorMsg('Auto-copy blocked on this browser. Select the code in the box below and copy it manually.');
+      setErrorMsg('Auto-copy blocked on this browser. Please select and copy the code manually.');
     }
   };
 
@@ -142,13 +187,44 @@ export const ConnectModal: React.FC<ConnectModalProps> = ({
     }
   };
 
-  const handleStartHosting = async () => {
+  const handleCreateRoomCode = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    setErrorMsg(null);
+    setBusy(true);
+    try {
+      await onCreatePartyWithCode(roomName, customHostCode || undefined);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to create room.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleJoinRoomCode = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const clean = sanitizeRoomCode(joinCodeInput);
+    if (!isValidRoomCode(clean)) {
+      setErrorMsg('Enter a numeric room code (1 to 8 digits).');
+      return;
+    }
+    setErrorMsg(null);
+    setBusy(true);
+    try {
+      await onJoinWithRoomCode(clean);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Could not join that room code.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleManualHostStart = async () => {
     setErrorMsg(null);
     setBusy(true);
     try {
       await onCreateParty(roomName);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to create WebRTC party.');
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to create manual invite.');
     } finally {
       setBusy(false);
     }
@@ -181,7 +257,7 @@ export const ConnectModal: React.FC<ConnectModalProps> = ({
     }
   };
 
-  const handleJoinSubmit = async (e: React.FormEvent) => {
+  const handleManualJoinSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!joinTokenInput.trim()) return;
     setErrorMsg(null);
@@ -202,15 +278,15 @@ export const ConnectModal: React.FC<ConnectModalProps> = ({
       aria-modal="true"
       aria-labelledby="connect-modal-title"
     >
-      <div className="flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-white/[0.1] bg-[#131519]">
+      <div className="flex max-h-[90vh] w-full max-w-xl flex-col overflow-hidden rounded-xl border border-white/[0.1] bg-[#131519]">
         {/* Modal Header */}
         <div className="flex items-center justify-between gap-4 border-b border-white/[0.08] px-5 py-4">
           <div>
             <h2 id="connect-modal-title" className="font-display text-lg font-bold text-[#F4F4F5]">
-              Zero-Server Peer Connection
+              Watch Party Room Code
             </h2>
             <p className="mt-0.5 text-xs text-[#9CA3AF]">
-              Direct WebRTC handshake across Android, iOS, macOS, and Windows with no backend server.
+              One numeric code (up to 8 digits) connects iPad, iPhone, Android, Mac &amp; Windows automatically.
             </p>
           </div>
           <button
@@ -244,7 +320,7 @@ export const ConnectModal: React.FC<ConnectModalProps> = ({
             {modeTab === 'host' && (
               <div>
                 <label htmlFor="modal-room-name" className="block text-xs font-medium text-[#9CA3AF] mb-1">
-                  Screening Room Name
+                  Room Name
                 </label>
                 <input
                   id="modal-room-name"
@@ -272,7 +348,7 @@ export const ConnectModal: React.FC<ConnectModalProps> = ({
                   : 'text-[#9CA3AF] hover:text-[#F4F4F5]'
               }`}
             >
-              Host a Party
+              Create Room
             </button>
             <button
               type="button"
@@ -286,7 +362,7 @@ export const ConnectModal: React.FC<ConnectModalProps> = ({
                   : 'text-[#9CA3AF] hover:text-[#F4F4F5]'
               }`}
             >
-              Join a Party
+              Join with Code
             </button>
           </div>
 
@@ -296,197 +372,132 @@ export const ConnectModal: React.FC<ConnectModalProps> = ({
             </div>
           )}
 
-          {/* HOST FLOW */}
+          {/* HOST FLOW (8-Digit Numeric Code) */}
           {modeTab === 'host' && (
             <div className="space-y-4">
-              {!roomActive || role !== 'host' ? (
-                <div className="rounded-lg border border-white/[0.08] bg-[#0B0C0E] p-4 space-y-3">
-                  <p className="text-sm text-[#F4F4F5] font-medium">
-                    Create a direct peer-to-peer room
-                  </p>
-                  <p className="text-xs text-[#9CA3AF] leading-relaxed">
-                    Your browser generates a self-contained WebRTC invite link. Send it to friends on any device (Android, iOS, Mac, or PC), then paste their short return code to complete the encrypted P2P tunnel.
-                  </p>
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={handleStartHosting}
-                    className="w-full sm:w-auto rounded-lg bg-[#E5A93B] px-5 py-2.5 text-sm font-semibold text-[#0B0C0E] hover:bg-[#ebb754] disabled:opacity-50 cursor-pointer min-h-[44px]"
-                  >
-                    {busy ? 'Gathering network candidates...' : 'Create Watch Party'}
-                  </button>
-                </div>
-              ) : (
-                <div className="space-y-4">
-                  <div className="flex flex-wrap items-center justify-between gap-3">
-                    <span className="text-xs font-medium text-[#9CA3AF]">
-                      Guest invite slots ({inviteSlots.length})
-                    </span>
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={handleNewInvite}
-                        className="inline-flex items-center gap-1.5 rounded-lg bg-[#E5A93B] px-3.5 py-2 text-xs font-semibold text-[#0B0C0E] hover:bg-[#ebb754] disabled:opacity-50 cursor-pointer min-h-[40px]"
-                      >
-                        <Plus className="h-3.5 w-3.5" />
-                        <span>{busy ? 'Generating...' : 'New Guest Invite'}</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void onDisconnect()}
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.12] px-3 py-2 text-xs font-medium text-[#FCA5A5] hover:bg-white/[0.05] cursor-pointer min-h-[40px]"
-                      >
-                        <LogOut className="h-3.5 w-3.5" />
-                        <span>End Party</span>
-                      </button>
-                    </div>
+              {!roomActive || role !== 'host' || !roomCode ? (
+                <form
+                  onSubmit={(e) => void handleCreateRoomCode(e)}
+                  className="rounded-lg border border-white/[0.08] bg-[#0B0C0E] p-4 space-y-4"
+                >
+                  <div className="space-y-1">
+                    <p className="text-sm text-[#F4F4F5] font-medium">
+                      Start a room with a single numeric code
+                    </p>
+                    <p className="text-xs text-[#9CA3AF] leading-relaxed">
+                      Leave blank to auto-generate an 8-digit code, or pick your own number (digits only, max 8 digits). Friends simply enter that number—no return code needed!
+                    </p>
                   </div>
 
-                  {inviteSlots.map((slot, idx) => (
-                    <div
-                      key={slot.slotId}
-                      className="rounded-lg border border-white/[0.08] bg-[#0B0C0E] p-4 space-y-3"
-                    >
-                      <div className="flex items-center justify-between gap-2 text-xs">
-                        <span className="font-semibold text-[#F4F4F5]">
-                          Guest Slot #{inviteSlots.length - idx}
-                        </span>
-                        <span
-                          className={
-                            slot.status === 'connected'
-                              ? 'text-[#34D399]'
-                              : slot.status === 'failed'
-                                ? 'text-[#FCA5A5]'
-                                : 'text-[#E5A93B]'
-                          }
-                        >
-                          {slot.status === 'connected'
-                            ? 'Connected P2P'
-                            : slot.status === 'connecting'
-                              ? 'Establishing ICE connection...'
-                              : slot.status === 'failed'
-                                ? 'Connection failed'
-                                : 'Waiting for guest return code'}
-                        </span>
-                      </div>
-
-                      {slot.status !== 'connected' && (
-                        <>
-                          <div className="space-y-2.5">
-                            <p className="text-xs text-[#9CA3AF]">
-                              1. Send this invite link or code to your friend:
-                            </p>
-
-                            {isLocalhostOrigin && (
-                              <p className="text-[11px] text-[#E5A93B]">
-                                Running on localhost: another phone or remote friend cannot open a localhost link. Use <strong>Copy Invite Code</strong> (and paste on their device), or open this app via your Network IP / HTTPS tunnel URL first.
-                              </p>
-                            )}
-
-                            <textarea
-                              readOnly
-                              rows={2}
-                              value={slot.inviteToken}
-                              onClick={(e) => (e.target as HTMLTextAreaElement).select()}
-                              aria-label="Invite code"
-                              className="w-full rounded-lg border border-white/[0.1] bg-[#131519] p-2.5 font-mono text-[11px] text-[#F4F4F5] focus:border-[#E5A93B] focus:outline-none"
-                            />
-
-                            <div className="flex flex-wrap gap-2">
-                              <button
-                                type="button"
-                                onClick={() => void copyText(`tok-${slot.slotId}`, slot.inviteToken)}
-                                className="inline-flex items-center gap-1.5 rounded-lg bg-[#E5A93B] px-3 py-2 text-xs font-semibold text-[#0B0C0E] hover:bg-[#ebb754] cursor-pointer min-h-[40px]"
-                              >
-                                {copiedKey === `tok-${slot.slotId}` ? (
-                                  <Check className="h-3.5 w-3.5" />
-                                ) : (
-                                  <Copy className="h-3.5 w-3.5" />
-                                )}
-                                <span>
-                                  {copiedKey === `tok-${slot.slotId}` ? 'Invite Code Copied' : 'Copy Invite Code'}
-                                </span>
-                              </button>
-
-                              <button
-                                type="button"
-                                onClick={() => void copyText(`url-${slot.slotId}`, slot.inviteUrl)}
-                                className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.12] bg-[#131519] px-3 py-2 text-xs font-medium text-[#F4F4F5] hover:bg-white/[0.06] cursor-pointer min-h-[40px]"
-                              >
-                                {copiedKey === `url-${slot.slotId}` ? (
-                                  <Check className="h-3.5 w-3.5 text-[#34D399]" />
-                                ) : (
-                                  <Copy className="h-3.5 w-3.5" />
-                                )}
-                                <span>
-                                  {copiedKey === `url-${slot.slotId}` ? 'Link Copied' : 'Copy Invite Link'}
-                                </span>
-                              </button>
-
-                              {canWebShare && (
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    void shareText(
-                                      `Join ${roomName} on Teleparty Plus`,
-                                      isLocalhostOrigin
-                                        ? slot.inviteToken
-                                        : `Join my peer-to-peer watch party: ${slot.inviteUrl}`,
-                                      isLocalhostOrigin ? undefined : slot.inviteUrl
-                                    )
-                                  }
-                                  className="inline-flex items-center gap-1.5 rounded-lg border border-[#E5A93B]/40 bg-[#E5A93B]/10 px-3 py-2 text-xs font-medium text-[#E5A93B] hover:bg-[#E5A93B]/20 cursor-pointer min-h-[40px]"
-                                >
-                                  <Share2 className="h-3.5 w-3.5" />
-                                  <span>Share</span>
-                                </button>
-                              )}
-                            </div>
-                          </div>
-
-                          <div className="space-y-2 pt-1">
-                            <p className="text-xs text-[#9CA3AF]">
-                              2. Paste the Return Code your friend sends back:
-                            </p>
-                            <div className="flex flex-col sm:flex-row gap-2">
-                              <input
-                                type="text"
-                                value={returnInputs[slot.slotId] || ''}
-                                onChange={(e) =>
-                                  setReturnInputs((prev) => ({
-                                    ...prev,
-                                    [slot.slotId]: e.target.value,
-                                  }))
-                                }
-                                placeholder="Paste guest return code (TP1:...)"
-                                className="flex-1 rounded-lg border border-white/[0.1] bg-[#131519] px-3 py-2 font-mono text-xs text-[#F4F4F5] placeholder:text-[#6B7280] focus:border-[#E5A93B] focus:outline-none min-h-[42px]"
-                              />
-                              <button
-                                type="button"
-                                disabled={busy || !(returnInputs[slot.slotId] || '').trim()}
-                                onClick={() => void handleAcceptReturn(slot.slotId)}
-                                className="rounded-lg bg-[#E5A93B] px-4 py-2 text-xs font-semibold text-[#0B0C0E] hover:bg-[#ebb754] disabled:opacity-40 cursor-pointer whitespace-nowrap min-h-[42px]"
-                              >
-                                Connect Guest
-                              </button>
-                            </div>
-                          </div>
-                        </>
-                      )}
-                      {slot.status === 'failed' && slot.error && (
-                        <div className="rounded border border-[#DC2626]/40 bg-[#DC2626]/10 px-3 py-2 text-xs text-[#FCA5A5]">
-                          {slot.error}
-                        </div>
-                      )}
+                  <div className="flex flex-col sm:flex-row gap-2.5">
+                    <div className="relative flex-1">
+                      <Hash className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#9CA3AF]" />
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        pattern="[0-9]*"
+                        maxLength={8}
+                        value={customHostCode}
+                        onChange={(e) => setCustomHostCode(sanitizeRoomCode(e.target.value))}
+                        placeholder="Custom code (optional, max 8 digits)"
+                        className="w-full rounded-lg border border-white/[0.12] bg-[#131519] py-2.5 pl-9 pr-3 font-mono text-sm tracking-wider text-[#F4F4F5] placeholder:text-[#6B7280] focus:border-[#E5A93B] focus:outline-none min-h-[44px]"
+                      />
                     </div>
-                  ))}
+                    <button
+                      type="submit"
+                      disabled={busy}
+                      className="rounded-lg bg-[#E5A93B] px-5 py-2.5 text-sm font-semibold text-[#0B0C0E] hover:bg-[#ebb754] disabled:opacity-50 cursor-pointer whitespace-nowrap min-h-[44px]"
+                    >
+                      {busy || roomCodeStatus === 'opening' ? 'Creating Room...' : 'Create Watch Party'}
+                    </button>
+                  </div>
+                </form>
+              ) : (
+                <div className="rounded-lg border border-[#E5A93B]/40 bg-[#0B0C0E] p-5 space-y-4">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-medium uppercase tracking-wider text-[#9CA3AF]">
+                      Share this Room Code
+                    </span>
+                    <span className="text-xs font-medium text-[#34D399]">
+                      Live · Waiting for friends
+                    </span>
+                  </div>
+
+                  <div className="rounded-lg border border-white/[0.1] bg-[#131519] py-5 px-4 text-center">
+                    <div
+                      aria-label={`Room code ${roomCode}`}
+                      className="font-mono text-3xl sm:text-4xl font-bold tracking-[0.18em] text-[#E5A93B] select-all"
+                    >
+                      {formatRoomCode(roomCode)}
+                    </div>
+                    <p className="mt-2 text-xs text-[#9CA3AF]">
+                      Multiple friends can join at any time using this same code.
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void copyText('room-code', roomCode)}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-[#E5A93B] px-4 py-2.5 text-xs font-semibold text-[#0B0C0E] hover:bg-[#ebb754] cursor-pointer min-h-[42px]"
+                    >
+                      {copiedKey === 'room-code' ? (
+                        <Check className="h-4 w-4" />
+                      ) : (
+                        <Copy className="h-4 w-4" />
+                      )}
+                      <span>{copiedKey === 'room-code' ? 'Code Copied' : 'Copy Code'}</span>
+                    </button>
+
+                    {!isLocalhostOrigin && shareUrl && (
+                      <button
+                        type="button"
+                        onClick={() => void copyText('room-url', shareUrl)}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.12] bg-[#131519] px-4 py-2.5 text-xs font-medium text-[#F4F4F5] hover:bg-white/[0.06] cursor-pointer min-h-[42px]"
+                      >
+                        {copiedKey === 'room-url' ? (
+                          <Check className="h-4 w-4 text-[#34D399]" />
+                        ) : (
+                          <Copy className="h-4 w-4" />
+                        )}
+                        <span>{copiedKey === 'room-url' ? 'Link Copied' : 'Copy Link'}</span>
+                      </button>
+                    )}
+
+                    {canWebShare && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void shareText(
+                            `Join ${roomName} on Teleparty Plus`,
+                            isLocalhostOrigin
+                              ? `Join my Teleparty Plus watch party with room code: ${roomCode}`
+                              : `Join my watch party! Room code: ${roomCode}`,
+                            isLocalhostOrigin ? undefined : shareUrl
+                          )
+                        }
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-[#E5A93B]/40 bg-[#E5A93B]/10 px-4 py-2.5 text-xs font-medium text-[#E5A93B] hover:bg-[#E5A93B]/20 cursor-pointer min-h-[42px]"
+                      >
+                        <Share2 className="h-4 w-4" />
+                        <span>Share</span>
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => void onDisconnect()}
+                      className="ml-auto inline-flex items-center gap-1.5 rounded-lg border border-white/[0.12] px-3 py-2.5 text-xs font-medium text-[#FCA5A5] hover:bg-white/[0.05] cursor-pointer min-h-[42px]"
+                    >
+                      <LogOut className="h-3.5 w-3.5" />
+                      <span>End Party</span>
+                    </button>
+                  </div>
                 </div>
               )}
             </div>
           )}
 
-          {/* JOIN FLOW */}
+          {/* JOIN FLOW (8-Digit Numeric Code) */}
           {modeTab === 'join' && (
             <div className="space-y-4">
               {/* Instant Same-Browser Tab Discovery */}
@@ -517,132 +528,186 @@ export const ConnectModal: React.FC<ConnectModalProps> = ({
               )}
 
               <form
-                onSubmit={handleJoinSubmit}
-                className="rounded-lg border border-white/[0.08] bg-[#0B0C0E] p-4 space-y-3"
+                onSubmit={(e) => void handleJoinRoomCode(e)}
+                className="rounded-lg border border-white/[0.08] bg-[#0B0C0E] p-5 space-y-4"
               >
-                <label htmlFor="join-invite-input" className="block text-xs font-medium text-[#9CA3AF]">
-                  1. Paste the Host&apos;s Invite Link or Invite Code
-                </label>
-                <textarea
-                  id="join-invite-input"
-                  rows={3}
-                  value={joinTokenInput}
-                  onChange={(e) => setJoinTokenInput(e.target.value)}
-                  placeholder="Paste https://.../#join=TP1:... or TP1:..."
-                  className="w-full rounded-lg border border-white/[0.1] bg-[#131519] p-3 font-mono text-xs text-[#F4F4F5] placeholder:text-[#6B7280] focus:border-[#E5A93B] focus:outline-none"
+                <div className="space-y-1">
+                  <label htmlFor="join-room-code" className="block text-sm font-medium text-[#F4F4F5]">
+                    Enter Room Code (numbers only, max 8 digits)
+                  </label>
+                  <p className="text-xs text-[#9CA3AF]">
+                    Ask the Host for their numeric code and join in one tap—no return code needed.
+                  </p>
+                </div>
+
+                <input
+                  id="join-room-code"
+                  type="text"
+                  inputMode="numeric"
+                  pattern="[0-9]*"
+                  maxLength={8}
+                  autoComplete="one-time-code"
+                  value={joinCodeInput}
+                  onChange={(e) => setJoinCodeInput(sanitizeRoomCode(e.target.value))}
+                  placeholder="48291034"
+                  className="w-full rounded-lg border border-white/[0.14] bg-[#131519] py-3.5 px-4 text-center font-mono text-2xl sm:text-3xl font-bold tracking-[0.2em] text-[#F4F4F5] placeholder:text-[#4B5563] focus:border-[#E5A93B] focus:outline-none min-h-[58px]"
                 />
+
                 <button
                   type="submit"
-                  disabled={busy || !joinTokenInput.trim()}
-                  className="w-full sm:w-auto rounded-lg bg-[#E5A93B] px-5 py-2.5 text-sm font-semibold text-[#0B0C0E] hover:bg-[#ebb754] disabled:opacity-40 cursor-pointer min-h-[44px]"
+                  disabled={busy || !isValidRoomCode(sanitizeRoomCode(joinCodeInput))}
+                  className="w-full rounded-lg bg-[#E5A93B] px-5 py-3 text-sm font-semibold text-[#0B0C0E] hover:bg-[#ebb754] disabled:opacity-40 cursor-pointer min-h-[46px]"
                 >
-                  {busy ? 'Generating Return Code...' : 'Generate Return Code'}
+                  {busy || roomCodeStatus === 'joining'
+                    ? `Connecting to room ${formatRoomCode(joinCodeInput)}...`
+                    : 'Join Watch Party'}
                 </button>
-              </form>
 
-              {guestReturnToken && (
-                <div className="rounded-lg border border-[#E5A93B]/35 bg-[#0B0C0E] p-4 space-y-3">
-                  <div className="flex items-center justify-between gap-2 text-xs">
-                    <span className="font-semibold text-[#E5A93B]">
-                      2. Almost done — send this Return Code back to the Host
-                    </span>
-                    <span
-                      className={
-                        guestConnectionState === 'connected'
-                          ? 'text-[#34D399]'
-                          : guestConnectionState === 'failed'
-                            ? 'text-[#FCA5A5]'
-                            : 'text-[#E5A93B]'
-                      }
-                    >
-                      {guestConnectionState === 'connected'
-                        ? 'Connected!'
-                        : guestConnectionState === 'failed'
-                          ? 'Connection failed (check Wi-Fi/NAT)'
-                          : 'Waiting for host to paste code'}
-                    </span>
-                  </div>
-
-                  <p className="text-xs text-[#9CA3AF]">
-                    Because there is no central server, the Host must paste this Return Code into their screen to complete the direct peer-to-peer connection.
+                {roomActive && role === 'guest' && (
+                  <p className="text-center text-xs font-medium text-[#34D399]">
+                    {guestConnectionState === 'connected'
+                      ? 'Connected to party!'
+                      : 'Establishing direct WebRTC link...'}
                   </p>
-
-                  <textarea
-                    readOnly
-                    rows={3}
-                    value={guestReturnToken}
-                    onClick={(e) => (e.target as HTMLTextAreaElement).select()}
-                    className="w-full rounded-lg border border-white/[0.1] bg-[#131519] p-3 font-mono text-xs text-[#F4F4F5] focus:outline-none"
-                  />
-
-                  <div className="flex flex-wrap gap-2">
-                    <button
-                      type="button"
-                      onClick={() => void copyText('guest-return', guestReturnToken)}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-[#E5A93B] px-4 py-2 text-xs font-semibold text-[#0B0C0E] hover:bg-[#ebb754] cursor-pointer min-h-[40px]"
-                    >
-                      {copiedKey === 'guest-return' ? (
-                        <Check className="h-3.5 w-3.5" />
-                      ) : (
-                        <Copy className="h-3.5 w-3.5" />
-                      )}
-                      <span>
-                        {copiedKey === 'guest-return' ? 'Return Code Copied' : 'Copy Return Code'}
-                      </span>
-                    </button>
-
-                    {canWebShare && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          void shareText('Teleparty Plus Return Code', guestReturnToken)
-                        }
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.12] bg-[#131519] px-4 py-2 text-xs font-medium text-[#F4F4F5] hover:bg-white/[0.06] cursor-pointer min-h-[40px]"
-                      >
-                        <Share2 className="h-3.5 w-3.5" />
-                        <span>Share Code</span>
-                      </button>
-                    )}
-
-                    {guestConnectionState === 'failed' && joinTokenInput.trim() && (
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => {
-                          setErrorMsg(null);
-                          setBusy(true);
-                          void onJoinWithInviteToken(joinTokenInput.trim())
-                            .catch((err) =>
-                              setErrorMsg(err instanceof Error ? err.message : 'Unable to refresh return code.')
-                            )
-                            .finally(() => setBusy(false));
-                        }}
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-[#FCA5A5]/40 bg-[#DC2626]/15 px-3.5 py-2 text-xs font-medium text-[#FCA5A5] hover:bg-[#DC2626]/25 cursor-pointer min-h-[40px]"
-                      >
-                        <RefreshCw className="h-3.5 w-3.5" />
-                        <span>Refresh Return Code</span>
-                      </button>
-                    )}
-                  </div>
-
-                  {guestConnectionState === 'failed' && (
-                    <div className="rounded border border-[#DC2626]/40 bg-[#DC2626]/10 p-3 text-xs text-[#FCA5A5] space-y-1">
-                      <p className="font-semibold">Peer-to-peer ICE check timed out or was blocked by NAT/Wi-Fi.</p>
-                      <p className="text-[#FCA5A5]/90">
-                        1. Make sure the Host pastes your Return Code within ~20 seconds (click <strong>Refresh Return Code</strong> for a fresh handshake).
-                      </p>
-                      <p className="text-[#FCA5A5]/90">
-                        2. If both devices are on the same home Wi-Fi or behind strict 4G/5G carrier NAT, configure a free TURN relay below (or use a Cloudflare HTTPS tunnel with one device on mobile data).
-                      </p>
-                    </div>
-                  )}
-                </div>
-              )}
+                )}
+              </form>
             </div>
           )}
 
-          {/* Diagnostics & Optional TURN Relay */}
-          <div className="border-t border-white/[0.08] pt-3">
+          {/* Optional Collapsed Manual Fallback (Offline / Strict Firewalls) */}
+          <div className="border-t border-white/[0.08] pt-3 space-y-3">
+            <button
+              type="button"
+              onClick={() => setShowManualFallback(!showManualFallback)}
+              className="flex w-full items-center justify-between gap-2 text-xs text-[#9CA3AF] hover:text-[#F4F4F5] cursor-pointer py-1"
+            >
+              <span>Offline / Manual Code Fallback (TP1: two-step handshake)</span>
+              <ChevronDown
+                className={`h-4 w-4 transition-transform ${showManualFallback ? 'rotate-180' : ''}`}
+              />
+            </button>
+
+            {showManualFallback && (
+              <div className="rounded-lg border border-white/[0.08] bg-[#0B0C0E] p-3.5 space-y-3 text-xs">
+                {modeTab === 'host' ? (
+                  <>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[#9CA3AF]">
+                        Only use this if a strict firewall blocks automatic room codes.
+                      </span>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() =>
+                          void (roomActive && inviteSlots.length > 0
+                            ? handleNewInvite()
+                            : handleManualHostStart())
+                        }
+                        className="inline-flex items-center gap-1 rounded border border-white/[0.14] px-3 py-1.5 text-xs text-[#F4F4F5] hover:bg-white/[0.06] cursor-pointer"
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                        <span>Generate Manual Slot</span>
+                      </button>
+                    </div>
+
+                    {inviteSlots.map((slot, idx) => (
+                      <div key={slot.slotId} className="space-y-2 border-t border-white/[0.08] pt-2.5">
+                        <div className="flex justify-between">
+                          <span className="font-semibold text-[#F4F4F5]">
+                            Slot #{inviteSlots.length - idx}
+                          </span>
+                          <span className="text-[#E5A93B]">{slot.status}</span>
+                        </div>
+                        <textarea
+                          readOnly
+                          rows={2}
+                          value={slot.inviteToken}
+                          onClick={(e) => (e.target as HTMLTextAreaElement).select()}
+                          className="w-full rounded border border-white/[0.1] bg-[#131519] p-2 font-mono text-[11px] text-[#F4F4F5]"
+                        />
+                        <div className="flex gap-2">
+                          <button
+                            type="button"
+                            onClick={() => void copyText(`tok-${slot.slotId}`, slot.inviteToken)}
+                            className="rounded bg-[#E5A93B] px-3 py-1.5 text-[11px] font-semibold text-[#0B0C0E] cursor-pointer"
+                          >
+                            {copiedKey === `tok-${slot.slotId}` ? 'Copied' : 'Copy Code'}
+                          </button>
+                        </div>
+                        <div className="flex gap-2">
+                          <input
+                            type="text"
+                            value={returnInputs[slot.slotId] || ''}
+                            onChange={(e) =>
+                              setReturnInputs((prev) => ({ ...prev, [slot.slotId]: e.target.value }))
+                            }
+                            placeholder="Paste guest return code (TP1:...)"
+                            className="flex-1 rounded border border-white/[0.1] bg-[#131519] px-2.5 py-1.5 font-mono text-[11px] text-[#F4F4F5]"
+                          />
+                          <button
+                            type="button"
+                            disabled={busy || !(returnInputs[slot.slotId] || '').trim()}
+                            onClick={() => void handleAcceptReturn(slot.slotId)}
+                            className="rounded bg-[#E5A93B] px-3 py-1.5 text-[11px] font-semibold text-[#0B0C0E] disabled:opacity-40 cursor-pointer"
+                          >
+                            Connect
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </>
+                ) : (
+                  <form onSubmit={(e) => void handleManualJoinSubmit(e)} className="space-y-2.5">
+                    <textarea
+                      rows={2}
+                      value={joinTokenInput}
+                      onChange={(e) => setJoinTokenInput(e.target.value)}
+                      placeholder="Paste manual TP1:... offer code"
+                      className="w-full rounded border border-white/[0.1] bg-[#131519] p-2 font-mono text-[11px] text-[#F4F4F5]"
+                    />
+                    <button
+                      type="submit"
+                      disabled={busy || !joinTokenInput.trim()}
+                      className="rounded bg-[#E5A93B] px-3 py-1.5 text-[11px] font-semibold text-[#0B0C0E] disabled:opacity-40 cursor-pointer"
+                    >
+                      Generate Return Code
+                    </button>
+                    {guestReturnToken && (
+                      <div className="space-y-2 pt-2 border-t border-white/[0.08]">
+                        <textarea
+                          readOnly
+                          rows={2}
+                          value={guestReturnToken}
+                          onClick={(e) => (e.target as HTMLTextAreaElement).select()}
+                          className="w-full rounded border border-white/[0.1] bg-[#131519] p-2 font-mono text-[11px] text-[#F4F4F5]"
+                        />
+                        <div className="flex gap-2">
+                          <button
+                            type="button"
+                            onClick={() => void copyText('guest-return', guestReturnToken)}
+                            className="rounded bg-[#E5A93B] px-3 py-1.5 text-[11px] font-semibold text-[#0B0C0E] cursor-pointer"
+                          >
+                            {copiedKey === 'guest-return' ? 'Copied' : 'Copy Return Code'}
+                          </button>
+                          {guestConnectionState === 'failed' && (
+                            <button
+                              type="button"
+                              onClick={() => void onJoinWithInviteToken(joinTokenInput.trim())}
+                              className="inline-flex items-center gap-1 rounded border border-[#FCA5A5]/40 px-2.5 py-1.5 text-[11px] text-[#FCA5A5] cursor-pointer"
+                            >
+                              <RefreshCw className="h-3 w-3" />
+                              <span>Retry</span>
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    )}
+                  </form>
+                )}
+              </div>
+            )}
+
+            {/* Diagnostics & Optional TURN Relay */}
             <button
               type="button"
               onClick={() => setShowTurnPanel(!showTurnPanel)}
@@ -662,9 +727,9 @@ export const ConnectModal: React.FC<ConnectModalProps> = ({
             </button>
 
             {showTurnPanel && (
-              <div className="mt-3 rounded-lg border border-white/[0.08] bg-[#0B0C0E] p-3.5 space-y-3 text-xs">
+              <div className="rounded-lg border border-white/[0.08] bg-[#0B0C0E] p-3.5 space-y-3 text-xs">
                 <p className="text-[#9CA3AF] leading-relaxed">
-                  Public STUN servers work across most networks without configuration. If strict corporate firewalls, same-Wi-Fi routers, or mobile CGNAT block direct connections, paste free TURN relay credentials (for example from{' '}
+                  Public STUN servers work across most networks without configuration. If strict corporate firewalls or mobile CGNAT block direct connections, paste free TURN relay credentials (for example from{' '}
                   <span className="text-[#F4F4F5] font-mono">metered.ca/tools/openrelay</span>) before creating/joining:
                 </p>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">

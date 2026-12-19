@@ -13,12 +13,20 @@ export default function App() {
   const [connectOpen, setConnectOpen] = useState(false);
   const [specsOpen, setSpecsOpen] = useState(false);
   const [showMediaChooser, setShowMediaChooser] = useState(false);
+  const [initialRoomCode, setInitialRoomCode] = useState<string | undefined>(undefined);
   const [initialInviteToken, setInitialInviteToken] = useState<string | undefined>(undefined);
 
-  // Auto-detect #join=<token> in URL hash across Android, iOS, and desktop browsers
+  // Auto-detect #room=<digits> or #join=<token> in URL hash across Android, iOS, iPad, and desktop browsers
   useEffect(() => {
     const hash = window.location.hash;
-    if (hash.startsWith('#join=')) {
+    if (hash.startsWith('#room=')) {
+      const code = decodeURIComponent(hash.slice('#room='.length)).replace(/\D/g, '').slice(0, 8);
+      if (code) {
+        setInitialRoomCode(code);
+        setConnectOpen(true);
+        window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}`);
+      }
+    } else if (hash.startsWith('#join=')) {
       const token = decodeURIComponent(hash.slice('#join='.length));
       if (token) {
         setInitialInviteToken(token);
@@ -56,10 +64,11 @@ export default function App() {
   }, [p2p]);
 
   const connectedPeerCount = p2p.peers.filter((p) => p.connectionState === 'connected').length || 1;
-  const activeInviteUrl =
-    p2p.inviteSlots.find((s) => s.status === 'waiting-answer')?.inviteUrl ||
-    p2p.inviteSlots[0]?.inviteUrl ||
-    '';
+  const activeInviteUrl = p2p.roomCode
+    ? `${window.location.origin}${window.location.pathname}#room=${p2p.roomCode}`
+    : p2p.inviteSlots.find((s) => s.status === 'waiting-answer')?.inviteUrl ||
+      p2p.inviteSlots[0]?.inviteUrl ||
+      '';
 
   return (
     <div id="top" className="min-h-screen bg-[#0B0C0E] text-[#F4F4F5] flex flex-col">
@@ -85,6 +94,7 @@ export default function App() {
             canControlPlayback={p2p.canControlPlayback}
             role={p2p.role}
             roomActive={p2p.roomActive}
+            roomCode={p2p.roomCode}
             controlPolicy={p2p.controlPolicy}
             peers={p2p.peers}
             inviteUrl={activeInviteUrl}
@@ -97,7 +107,7 @@ export default function App() {
             onCreatePartyFromNetflix={async (url, title) => {
               await p2p.loadVideoUrl(url, title || 'Netflix Watch Party');
               if (!p2p.roomActive) {
-                await p2p.createPartyRoom(title || p2p.roomName);
+                await p2p.createPartyWithRoomCode(title || p2p.roomName);
               }
             }}
             roomName={p2p.roomName}
@@ -128,6 +138,7 @@ export default function App() {
             roomName={p2p.roomName}
             role={p2p.role}
             roomActive={p2p.roomActive}
+            roomCode={p2p.roomCode}
             displayName={p2p.displayName}
             onChangeDisplayName={p2p.setDisplayName}
             controlPolicy={p2p.controlPolicy}
@@ -193,14 +204,19 @@ export default function App() {
         displayName={p2p.displayName}
         setDisplayName={p2p.setDisplayName}
         roomActive={p2p.roomActive}
+        roomCode={p2p.roomCode}
+        roomCodeStatus={p2p.roomCodeStatus}
         inviteSlots={p2p.inviteSlots}
         guestReturnToken={p2p.guestReturnToken}
         guestConnectionState={p2p.guestConnectionState}
         localTabRooms={p2p.localTabRooms}
+        initialRoomCode={initialRoomCode}
         initialInviteToken={initialInviteToken}
         iceDiagnostic={p2p.iceDiagnostic}
         turnConfig={p2p.turnConfig}
         onUpdateTurnConfig={p2p.updateTurnConfig}
+        onCreatePartyWithCode={p2p.createPartyWithRoomCode}
+        onJoinWithRoomCode={p2p.joinWithRoomCode}
         onCreateParty={p2p.createPartyRoom}
         onCreateAdditionalInvite={p2p.createAdditionalInvite}
         onAcceptReturnToken={p2p.acceptGuestReturnToken}
