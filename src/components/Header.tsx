@@ -1,4 +1,5 @@
 import React from 'react';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface HeaderProps {
   onOpenConnect: () => void;
@@ -54,6 +55,12 @@ export const Header: React.FC<HeaderProps> = ({
             Media Sources
           </button>
           <a
+            href="#mobile-app"
+            className="hover:text-[#F4F4F5] transition-colors whitespace-nowrap shrink-0 cursor-pointer py-1"
+          >
+            Mobile App
+          </a>
+          <a
             href="#extension"
             className="hover:text-[#F4F4F5] transition-colors whitespace-nowrap shrink-0 cursor-pointer py-1"
           >
@@ -68,12 +75,13 @@ export const Header: React.FC<HeaderProps> = ({
           </button>
         </nav>
 
-        {/* Zone 3: Single primary CTA button */}
-        <div className="flex items-center gap-3 shrink-0">
+        {/* Zone 3: Install App + Primary CTA button */}
+        <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+          <PWAInstallButton variant="header" />
           <button
             type="button"
             onClick={onOpenConnect}
-            className="inline-flex items-center justify-center rounded-lg bg-[#E5A93B] px-4 py-2 text-xs sm:text-sm font-semibold text-[#0B0C0E] hover:bg-[#ebb754] active:scale-[0.99] transition-all whitespace-nowrap shrink-0 cursor-pointer min-h-[40px]"
+            className="inline-flex items-center justify-center rounded-lg bg-[#E5A93B] px-3.5 sm:px-4 py-2 text-xs sm:text-sm font-semibold text-[#0B0C0E] hover:bg-[#ebb754] active:scale-[0.99] transition-all whitespace-nowrap shrink-0 cursor-pointer min-h-[40px]"
           >
             {roomActive ? `Party Peers (${connectedPeerCount})` : 'Start / Join Party'}
           </button>

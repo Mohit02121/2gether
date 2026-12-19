@@ -1,12 +1,28 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Bell, CheckCircle2, Download, Monitor, Tv, Video, Volume2, X } from 'lucide-react';
+import {
+  Bell,
+  CheckCircle2,
+  Download,
+  ExternalLink,
+  Info,
+  Monitor,
+  Smartphone,
+  Tv,
+  Video,
+  Volume2,
+  X,
+} from 'lucide-react';
 import { ConnectModal } from './components/ConnectModal';
 import { Header } from './components/Header';
+import { OfflineIndicator } from './components/OfflineIndicator';
 import { PartySidebar } from './components/PartySidebar';
+import { PWAInstallButton } from './components/PWAInstallButton';
 import { SpecsAndDeployModal } from './components/SpecsAndDeployModal';
 import { VideoStage } from './components/VideoStage';
 import { useCowatchP2P } from './hooks/useCowatchP2P';
+import { downloadCowatchMobileZip } from './lib/mobileAppZip';
 import { downloadCowatchExtensionZip } from './lib/netflixExtensionZip';
+import { STREAMING_PLATFORM_META, type StreamingPlatform } from './lib/streaming';
 import {
   playMessageChime,
   requestBrowserNotificationPermission,
@@ -322,6 +338,123 @@ export default function App() {
           />
         </div>
 
+        {/* cowatch for Android & iOS (Installable App + Streaming Apps Hub + Native Capacitor Wrapper) */}
+        <section
+          id="mobile-app"
+          className="mt-6 rounded-2xl border border-white/[0.08] bg-[#131519] p-5 sm:p-6"
+        >
+          <div className="flex flex-col gap-5 lg:flex-row lg:items-center lg:justify-between">
+            <div className="flex items-start gap-4">
+              <img
+                src="/pwa-192x192.png"
+                alt="cowatch mobile app icon"
+                className="h-14 w-14 rounded-xl object-cover shadow-md shrink-0"
+              />
+              <div>
+                <div className="flex items-center gap-2 text-xs font-medium text-[#E5A93B]">
+                  <Smartphone className="h-3.5 w-3.5" />
+                  <span>Android &amp; iOS</span>
+                </div>
+                <h2 className="mt-0.5 font-display text-lg sm:text-xl font-bold text-[#F4F4F5]">
+                  cowatch Mobile App &amp; Streaming Hub
+                </h2>
+                <p className="mt-1 text-sm text-[#9CA3AF] max-w-2xl">
+                  Install cowatch straight to your Android or iPhone/iPad home screen for fullscreen watch parties, floating video call cards, chat chimes, and quick launch into Netflix, Amazon Prime Video, and Hotstar together.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+              <PWAInstallButton variant="primary" label="Install on Phone" />
+              <button
+                type="button"
+                onClick={() => void downloadCowatchMobileZip()}
+                className="inline-flex items-center justify-center gap-2 rounded-xl border border-white/[0.14] bg-[#0B0C0E] px-4 py-3 text-sm font-semibold text-[#F4F4F5] hover:border-[#E5A93B]/60 hover:text-[#E5A93B] transition-colors cursor-pointer min-h-[44px]"
+              >
+                <Download className="h-4 w-4" />
+                <span>Android/iOS Project (.zip)</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Unified Streaming Apps Launcher Hub */}
+          <div className="mt-5 grid grid-cols-1 gap-3 sm:grid-cols-3 border-t border-white/[0.07] pt-5">
+            {(['netflix', 'prime', 'hotstar'] as StreamingPlatform[]).map((platform) => {
+              const meta = STREAMING_PLATFORM_META[platform];
+              const subtitle =
+                platform === 'netflix'
+                  ? 'Launch Netflix alongside cowatch for Split-Screen & 3-2-1 Sync.'
+                  : platform === 'prime'
+                    ? 'Open Amazon Prime Video side-by-side with live call cards & chat.'
+                    : 'Open Hotstar / JioHotstar together with room codes & sync cues.';
+
+              return (
+                <div
+                  key={platform}
+                  className="flex flex-col justify-between gap-3 rounded-xl border border-white/[0.08] bg-[#0B0C0E] p-4"
+                >
+                  <div>
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <span
+                          className="h-2.5 w-2.5 rounded-full shrink-0"
+                          style={{ backgroundColor: meta.accentColor }}
+                          aria-hidden="true"
+                        />
+                        <span className="text-sm font-semibold text-[#F4F4F5]">
+                          {platform === 'prime'
+                            ? 'Amazon Prime Video'
+                            : platform === 'hotstar'
+                              ? 'Hotstar / JioHotstar'
+                              : 'Netflix'}
+                        </span>
+                      </div>
+                      <Tv className="h-4 w-4 text-[#9CA3AF]" />
+                    </div>
+                    <p className="mt-1.5 text-xs text-[#9CA3AF] leading-relaxed">{subtitle}</p>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void p2p.loadVideoUrl(meta.homeUrl, meta.label);
+                        document.getElementById('top')?.scrollIntoView({ behavior: 'smooth' });
+                      }}
+                      className="flex-1 inline-flex items-center justify-center rounded-lg border border-white/[0.12] bg-[#131519] px-3 py-2 text-xs font-semibold text-[#F4F4F5] hover:border-[#E5A93B]/60 hover:text-[#E5A93B] transition-colors cursor-pointer min-h-[36px]"
+                    >
+                      Load in Room
+                    </button>
+                    <a
+                      href={meta.homeUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center justify-center gap-1 rounded-lg px-3 py-2 text-xs font-semibold text-[#0B0C0E] transition-opacity hover:opacity-90 min-h-[36px]"
+                      style={{ backgroundColor: meta.accentColor, color: '#FFFFFF' }}
+                    >
+                      <span>Open</span>
+                      <ExternalLink className="h-3.5 w-3.5" />
+                    </a>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          {/* Transparent DRM & side-by-side guidance */}
+          <div className="mt-4 flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between text-xs text-[#9CA3AF]">
+            <div className="flex items-start gap-2 max-w-3xl">
+              <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#E5A93B]" />
+              <p className="leading-relaxed">
+                <strong className="text-[#F4F4F5]">How it works on mobile:</strong> Because Netflix, Prime Video, and Hotstar protect streams with hardware DRM (Widevine/FairPlay), third-party apps cannot embed their video players inside a single screen. Use <strong className="text-[#F4F4F5]">Android Split-Screen</strong>, <strong className="text-[#F4F4F5]">iPad Split View</strong>, or <strong className="text-[#F4F4F5]">PiP</strong> to keep the streaming app open beside cowatch&apos;s floating video calls and 3-2-1 Sync Cue.
+              </p>
+            </div>
+            <span className="text-[11px] text-[#9CA3AF] shrink-0">
+              Native APK / Xcode wrapper via Capacitor included.
+            </span>
+          </div>
+        </section>
+
         {/* cowatch Desktop Extension Download & What It Supports */}
         <section
           id="extension"
@@ -507,6 +640,7 @@ export default function App() {
       />
 
       <SpecsAndDeployModal isOpen={specsOpen} onClose={() => setSpecsOpen(false)} />
+      <OfflineIndicator />
     </div>
   );
 }

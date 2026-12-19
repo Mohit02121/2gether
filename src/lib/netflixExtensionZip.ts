@@ -30,7 +30,7 @@ function crc32(bytes: Uint8Array): number {
   return (c ^ 0xffffffff) >>> 0;
 }
 
-function buildZipBlob(files: Array<{ name: string; content: string | Uint8Array }>): Blob {
+export function buildZipBlob(files: Array<{ name: string; content: string | Uint8Array }>): Blob {
   const enc = new TextEncoder();
   const localChunks: Uint8Array[] = [];
   const centralChunks: Uint8Array[] = [];
