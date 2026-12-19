@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "cowatch — Streaming Watch Party",
-  "version": "1.5.0",
+  "version": "1.5.1",
   "description": "Adds a docked watch party sidebar and live draggable, resizable, minimizable video call cards directly inside Netflix, Amazon Prime Video, and Hotstar/JioHotstar with chat sound alerts and 8-digit Room Codes.",
   "icons": {
     "16": "icon.png",

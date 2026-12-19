@@ -13,6 +13,7 @@ const STORAGE_KEY_LAST_URL = 'tp_last_app_url';
 const appCallPorts = new Set();
 const streamPorts = new Set();
 let lastCallState = { type: 'CALL_STATE', isInCall: false, participants: [] };
+const lastCallFrames = new Map(); // peerId -> dataUrl
 
 function relayToStreamPorts(payload) {
   for (const port of Array.from(streamPorts)) {
@@ -24,6 +25,21 @@ function relayToStreamPorts(payload) {
   }
 }
 
+function buildCachedCallFrameMessage() {
+  if (lastCallState.participants.length === 0) return null;
+  let hasAnyFrame = false;
+  const participants = lastCallState.participants.map((p) => {
+    const frame = lastCallFrames.get(p.peerId) || null;
+    if (frame) hasAnyFrame = true;
+    return Object.assign({}, p, { frame });
+  });
+  return {
+    type: hasAnyFrame ? 'CALL_FRAME' : 'CALL_STATE',
+    isInCall: lastCallState.isInCall,
+    participants,
+  };
+}
+
 chrome.runtime.onConnect.addListener((port) => {
   if (port.name === 'tp-call-bridge') {
     appCallPorts.add(port);
@@ -33,28 +49,44 @@ chrome.runtime.onConnect.addListener((port) => {
     port.onMessage.addListener((msg) => {
       if (!msg || typeof msg !== 'object') return;
       if (msg.type === 'CALL_STATE') {
+        const list = Array.isArray(msg.participants) ? msg.participants : [];
+        const activeIds = new Set(list.map((p) => p.peerId));
+        for (const id of Array.from(lastCallFrames.keys())) {
+          if (!activeIds.has(id)) lastCallFrames.delete(id);
+        }
         lastCallState = {
           type: 'CALL_STATE',
           isInCall: Boolean(msg.isInCall),
-          participants: Array.isArray(msg.participants) ? msg.participants : [],
+          participants: list,
         };
         relayToStreamPorts(lastCallState);
       } else if (msg.type === 'CALL_FRAME') {
+        const list = Array.isArray(msg.participants) ? msg.participants : [];
+        const activeIds = new Set();
         lastCallState = {
           type: 'CALL_STATE',
           isInCall: Boolean(msg.isInCall),
-          participants: Array.isArray(msg.participants)
-            ? msg.participants.map((p) => ({
-                peerId: p.peerId,
-                name: p.name,
-                color: p.color,
-                camOn: p.camOn,
-                micOn: p.micOn,
-                isSelf: p.isSelf,
-                speaking: p.speaking,
-              }))
-            : [],
+          participants: list.map((p) => {
+            activeIds.add(p.peerId);
+            if (p.camOn && p.frame) {
+              lastCallFrames.set(p.peerId, p.frame);
+            } else if (!p.camOn) {
+              lastCallFrames.delete(p.peerId);
+            }
+            return {
+              peerId: p.peerId,
+              name: p.name,
+              color: p.color,
+              camOn: p.camOn,
+              micOn: p.micOn,
+              isSelf: p.isSelf,
+              speaking: p.speaking,
+            };
+          }),
         };
+        for (const id of Array.from(lastCallFrames.keys())) {
+          if (!activeIds.has(id)) lastCallFrames.delete(id);
+        }
         if (streamPorts.size > 0) {
           relayToStreamPorts(msg);
         }
@@ -64,13 +96,14 @@ chrome.runtime.onConnect.addListener((port) => {
       appCallPorts.delete(port);
       if (appCallPorts.size === 0) {
         lastCallState = { type: 'CALL_STATE', isInCall: false, participants: [] };
+        lastCallFrames.clear();
         relayToStreamPorts(lastCallState);
       }
     });
   } else if (port.name === 'tp-stream-bridge') {
     streamPorts.add(port);
     try {
-      port.postMessage(lastCallState);
+      port.postMessage(buildCachedCallFrameMessage() || lastCallState);
     } catch {
       streamPorts.delete(port);
     }
@@ -224,7 +257,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       const watchTab = list.find((t) => isStreamingWatchUrl(t.url || '')) || list[0];
       sendResponse({
         ok: true,
-        version: '1.5.0',
+        version: '1.5.1',
         netflixOpen: list.length > 0,
         netflixWatchOpen: Boolean(watchTab && isStreamingWatchUrl(watchTab.url || '')),
         netflixUrl: watchTab ? watchTab.url : null,

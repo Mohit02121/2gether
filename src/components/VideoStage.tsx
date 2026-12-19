@@ -59,6 +59,11 @@ interface VideoStageProps {
     action: 'play' | 'pause' | 'seek' | 'rate' | 'cue',
     overrideState?: { isPlaying: boolean; currentTime: number; playbackRate: number }
   ) => void;
+  onExternalPlaybackSnapshot?: (snap: {
+    isPlaying?: boolean;
+    currentTime?: number;
+    playbackRate?: number;
+  }) => void;
   remoteSyncCommand: {
     isPlaying: boolean;
     currentTime: number;
@@ -158,6 +163,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
   roomName = 'cowatch',
   peerCount = 1,
   onEmitSync,
+  onExternalPlaybackSnapshot,
   remoteSyncCommand,
   onSendReaction,
   onSendChat,
@@ -197,6 +203,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
   const playbackRateRef = useRef<number>(1);
   const suppressAutoLoadSyncUntilRef = useRef<number>(0);
   const lastForwardedReactionIdRef = useRef<string | null>(null);
+  const triggerFramePumpRef = useRef<(() => void) | null>(null);
 
   const [isPlaying, setIsPlaying] = useState(false);
   const [isBuffering, setIsBuffering] = useState(false);
@@ -399,12 +406,32 @@ export const VideoStage: React.FC<VideoStageProps> = ({
         setNetflixExtConnected(true);
         setNetflixTabOpen(Boolean(ev.data.status.netflixOpen));
         pushOverlayState();
+        if (triggerFramePumpRef.current) triggerFramePumpRef.current();
       }
 
       if (ev.data.type === 'NETFLIX_REQUEST_STATE') {
         setNetflixExtConnected(true);
         setNetflixTabOpen(true);
         pushOverlayState();
+        const snap = bridgeCallStateRef.current;
+        window.postMessage(
+          {
+            channel: 'tp-plus-bridge',
+            dir: 'app-to-ext',
+            type: 'CALL_STATE',
+            isInCall: snap.isInCall,
+            participants: snap.participants.map((p) => ({
+              peerId: p.peerId,
+              name: p.name,
+              color: p.color,
+              camOn: p.camOn,
+              micOn: p.micOn,
+              isSelf: Boolean(p.isSelf),
+            })),
+          },
+          '*'
+        );
+        if (triggerFramePumpRef.current) triggerFramePumpRef.current();
       }
 
       if (ev.data.type === 'NETFLIX_CHAT_SEND' && typeof ev.data.text === 'string' && onSendChat) {
@@ -500,6 +527,17 @@ export const VideoStage: React.FC<VideoStageProps> = ({
           setPlaybackRate(evt.playbackRate);
         }
 
+        if (onExternalPlaybackSnapshot) {
+          onExternalPlaybackSnapshot({
+            isPlaying: typeof evt.isPlaying === 'boolean' ? evt.isPlaying : undefined,
+            currentTime:
+              typeof evt.currentTime === 'number' && Number.isFinite(evt.currentTime)
+                ? evt.currentTime
+                : undefined,
+            playbackRate: typeof evt.playbackRate === 'number' ? evt.playbackRate : undefined,
+          });
+        }
+
         const detectedStream = evt.url ? extractStreamingWatchInfo(evt.url) : null;
 
         // Auto-activate streaming mode if user presses play/pause/seek on Netflix/Prime/Hotstar while no media is loaded
@@ -530,12 +568,8 @@ export const VideoStage: React.FC<VideoStageProps> = ({
     };
 
     window.addEventListener('message', onBridgeMessage);
-    pingExtension();
-    const pingTimer = window.setInterval(pingExtension, isNetflix ? 2000 : 5000);
-
     return () => {
       window.removeEventListener('message', onBridgeMessage);
-      window.clearInterval(pingTimer);
     };
   }, [
     canControlPlayback,
@@ -547,6 +581,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
     messages,
     onCreatePartyFromNetflix,
     onEmitSync,
+    onExternalPlaybackSnapshot,
     onLeaveCall,
     onLoadUrl,
     onOpenConnect,
@@ -563,6 +598,16 @@ export const VideoStage: React.FC<VideoStageProps> = ({
     roomCode,
     roomName,
   ]);
+
+  // Keep extension bridge alive with a steady ping timer that doesn't reset on every chat message
+  useEffect(() => {
+    const pingExtension = () => {
+      window.postMessage({ channel: 'tp-plus-bridge', dir: 'app-to-ext', type: 'PING' }, '*');
+    };
+    pingExtension();
+    const pingTimer = window.setInterval(pingExtension, isNetflix ? 2500 : 5000);
+    return () => window.clearInterval(pingTimer);
+  }, [isNetflix]);
 
   // Forward live room chat, peer roster, room code & status into Netflix sidebar whenever updated
   useEffect(() => {
@@ -664,10 +709,23 @@ export const VideoStage: React.FC<VideoStageProps> = ({
     if (!hasParticipants) return;
 
     const canvas = document.createElement('canvas');
-    canvas.width = 240;
-    canvas.height = 135;
+    canvas.width = 192;
+    canvas.height = 108;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
+
+    // Offscreen DOM-mounted container so Chrome keeps decoding fallback <video> elements in background tabs
+    const fallbackBox = document.createElement('div');
+    fallbackBox.setAttribute('aria-hidden', 'true');
+    fallbackBox.style.position = 'fixed';
+    fallbackBox.style.left = '-9999px';
+    fallbackBox.style.top = '0';
+    fallbackBox.style.width = '4px';
+    fallbackBox.style.height = '4px';
+    fallbackBox.style.opacity = '0.001';
+    fallbackBox.style.pointerEvents = 'none';
+    fallbackBox.style.overflow = 'hidden';
+    document.body.appendChild(fallbackBox);
 
     const videoMap = new Map<string, { el: HTMLVideoElement; stream: MediaStream | null }>();
     const analyserMap = new Map<
@@ -685,6 +743,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
         if (!activeIds.has(id)) {
           entry.el.pause();
           entry.el.srcObject = null;
+          entry.el.remove();
           videoMap.delete(id);
         }
       }
@@ -760,22 +819,33 @@ export const VideoStage: React.FC<VideoStageProps> = ({
           p.camOn && Boolean(p.stream && p.stream.getVideoTracks().some((t) => t.readyState === 'live'));
 
         if (hasVideoTrack && p.stream) {
-          let vEntry = videoMap.get(p.peerId);
-          if (!vEntry) {
-            const el = document.createElement('video');
-            el.muted = true;
-            el.playsInline = true;
-            el.autoplay = true;
-            vEntry = { el, stream: null };
-            videoMap.set(p.peerId, vEntry);
+          // Prefer the live DOM-mounted <video> from FloatingCallCards to avoid duplicate decoders and background throttling
+          let el = document.querySelector(
+            `video[data-call-video-peer="${CSS.escape ? CSS.escape(p.peerId) : p.peerId}"]`
+          ) as HTMLVideoElement | null;
+
+          if (!el || el.srcObject !== p.stream) {
+            let vEntry = videoMap.get(p.peerId);
+            if (!vEntry) {
+              const hiddenEl = document.createElement('video');
+              hiddenEl.muted = true;
+              hiddenEl.playsInline = true;
+              hiddenEl.autoplay = true;
+              hiddenEl.style.width = '4px';
+              hiddenEl.style.height = '4px';
+              fallbackBox.appendChild(hiddenEl);
+              vEntry = { el: hiddenEl, stream: null };
+              videoMap.set(p.peerId, vEntry);
+            }
+            if (vEntry.stream !== p.stream) {
+              vEntry.stream = p.stream;
+              vEntry.el.srcObject = p.stream;
+              void vEntry.el.play().catch(() => {});
+            }
+            el = vEntry.el;
           }
-          if (vEntry.stream !== p.stream) {
-            vEntry.stream = p.stream;
-            vEntry.el.srcObject = p.stream;
-            void vEntry.el.play().catch(() => {});
-          }
-          const el = vEntry.el;
-          if (el.readyState >= 2 && el.videoWidth > 0 && el.videoHeight > 0) {
+
+          if (el && el.readyState >= 2 && el.videoWidth > 0 && el.videoHeight > 0) {
             try {
               const targetRatio = canvas.width / canvas.height;
               const srcRatio = el.videoWidth / el.videoHeight;
@@ -790,6 +860,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
                 sh = el.videoWidth / targetRatio;
                 sy = (el.videoHeight - sh) / 2;
               }
+              ctx.clearRect(0, 0, canvas.width, canvas.height);
               ctx.save();
               if (p.isSelf) {
                 ctx.translate(canvas.width, 0);
@@ -797,7 +868,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
               }
               ctx.drawImage(el, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
               ctx.restore();
-              frame = canvas.toDataURL('image/jpeg', 0.56);
+              frame = canvas.toDataURL('image/jpeg', 0.5);
             } catch {
               frame = null;
             }
@@ -830,6 +901,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
       );
     };
 
+    triggerFramePumpRef.current = pumpFrames;
     pumpFrames();
 
     let worker: Worker | null = null;
@@ -837,15 +909,18 @@ export const VideoStage: React.FC<VideoStageProps> = ({
     let fallbackTimer: number | null = null;
 
     try {
-      const code = 'const id = setInterval(() => postMessage(1), 150); onmessage = () => clearInterval(id);';
+      const code = 'const id = setInterval(() => postMessage(1), 180); onmessage = () => clearInterval(id);';
       workerUrl = URL.createObjectURL(new Blob([code], { type: 'application/javascript' }));
       worker = new Worker(workerUrl);
       worker.onmessage = pumpFrames;
     } catch {
-      fallbackTimer = window.setInterval(pumpFrames, 160);
+      fallbackTimer = window.setInterval(pumpFrames, 200);
     }
 
     return () => {
+      if (triggerFramePumpRef.current === pumpFrames) {
+        triggerFramePumpRef.current = null;
+      }
       if (worker) {
         worker.postMessage('stop');
         worker.terminate();
@@ -853,6 +928,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
       if (workerUrl) URL.revokeObjectURL(workerUrl);
       if (fallbackTimer !== null) window.clearInterval(fallbackTimer);
       cleanupParticipantResources(new Set());
+      fallbackBox.remove();
     };
   }, [isInCall, netflixExtConnected, remoteCallParticipants.length]);
 

@@ -144,6 +144,7 @@ interface InternalPeerConn {
   driftMs: number | null;
   clockOffsetMs: number;
   makingOffer: boolean;
+  pendingRenegotiate: boolean;
   broadcastSenders: RTCRtpSender[];
   callSenders: RTCRtpSender[];
   forwardedCallSenders: Map<string, RTCRtpSender[]>; // remotePeerId -> senders
@@ -415,9 +416,16 @@ export function useTelepartyP2P(videoRef: React.RefObject<HTMLVideoElement | nul
 
   const renegotiateEntry = useCallback(
     async (entry: InternalPeerConn) => {
-      if (!entry.dc || entry.dc.readyState !== 'open') return;
-      if (entry.makingOffer) return;
+      if (!entry.dc || entry.dc.readyState !== 'open') {
+        entry.pendingRenegotiate = true;
+        return;
+      }
+      if (entry.makingOffer || entry.pc.signalingState !== 'stable') {
+        entry.pendingRenegotiate = true;
+        return;
+      }
       try {
+        entry.pendingRenegotiate = false;
         entry.makingOffer = true;
         const offer = await entry.pc.createOffer();
         await entry.pc.setLocalDescription(offer);
@@ -429,13 +437,56 @@ export function useTelepartyP2P(videoRef: React.RefObject<HTMLVideoElement | nul
           });
         }
       } catch {
-        // ignore transient renegotiation error
+        // Retry once signaling returns to stable if tracks changed
+        entry.pendingRenegotiate = true;
       } finally {
         entry.makingOffer = false;
       }
     },
     [buildLocalStreamDirectory, sendPacket]
   );
+
+  const drainPendingRenegotiation = useCallback(
+    (entry: InternalPeerConn) => {
+      if (
+        entry.pendingRenegotiate &&
+        !entry.makingOffer &&
+        entry.pc.signalingState === 'stable' &&
+        entry.dc &&
+        entry.dc.readyState === 'open'
+      ) {
+        window.setTimeout(() => {
+          if (
+            entry.pendingRenegotiate &&
+            !entry.makingOffer &&
+            entry.pc.signalingState === 'stable'
+          ) {
+            void renegotiateEntry(entry);
+          }
+        }, 40);
+      }
+    },
+    [renegotiateEntry]
+  );
+
+  const findStreamOwnerByStreamId = useCallback((streamId: string): StreamOwnerMeta | undefined => {
+    const direct = streamDirectoryRef.current.get(streamId);
+    if (direct) return direct;
+    for (const p of remoteCallMapRef.current.values()) {
+      if (p.streamId === streamId) {
+        return {
+          streamId,
+          purpose: 'call',
+          peerId: p.peerId,
+          peerName: p.name,
+          peerColor: p.color,
+          camOn: p.camOn,
+          micOn: p.micOn,
+        };
+      }
+    }
+    return undefined;
+  }, []);
 
   const syncPeersState = useCallback(() => {
     if (roleRef.current === 'host') {
@@ -470,7 +521,9 @@ export function useTelepartyP2P(videoRef: React.RefObject<HTMLVideoElement | nul
         ? packet.currentTime + (oneWaySec + Math.min(elapsedSinceSend, 1.5)) * packet.playbackRate
         : packet.currentTime;
 
-      remoteSyncGuardUntilRef.current = performance.now() + 900;
+      if (packet.action !== 'heartbeat') {
+        remoteSyncGuardUntilRef.current = performance.now() + 900;
+      }
       playbackSnapshotRef.current = {
         isPlaying: packet.isPlaying,
         currentTime: targetTime,
@@ -590,21 +643,42 @@ export function useTelepartyP2P(videoRef: React.RefObject<HTMLVideoElement | nul
   const pushCallStreamToPeers = useCallback(
     async (stream: MediaStream | null) => {
       const entries = Array.from(connectionsRef.current.values());
+      const desiredTrackIds = new Set(stream ? stream.getTracks().map((t) => t.id) : []);
       for (const entry of entries) {
-        entry.callSenders.forEach((sender) => {
-          try {
-            entry.pc.removeTrack(sender);
-          } catch {
-            // ignore
+        let changed = false;
+        const keptSenders: RTCRtpSender[] = [];
+        for (const sender of entry.callSenders) {
+          const trackId = sender.track?.id;
+          if (stream && trackId && desiredTrackIds.has(trackId)) {
+            keptSenders.push(sender);
+          } else {
+            try {
+              entry.pc.removeTrack(sender);
+              changed = true;
+            } catch {
+              // ignore
+            }
           }
-        });
-        entry.callSenders = [];
-        if (stream) {
-          stream.getTracks().forEach((track) => {
-            entry.callSenders.push(entry.pc.addTrack(track, stream));
-          });
         }
-        await renegotiateEntry(entry);
+        if (stream) {
+          const existingTrackIds = new Set(
+            keptSenders.map((s) => s.track?.id).filter((id): id is string => Boolean(id))
+          );
+          for (const track of stream.getTracks()) {
+            if (!existingTrackIds.has(track.id)) {
+              try {
+                keptSenders.push(entry.pc.addTrack(track, stream));
+                changed = true;
+              } catch {
+                // ignore
+              }
+            }
+          }
+        }
+        entry.callSenders = keptSenders;
+        if (changed) {
+          await renegotiateEntry(entry);
+        }
       }
     },
     [renegotiateEntry]
@@ -614,23 +688,45 @@ export function useTelepartyP2P(videoRef: React.RefObject<HTMLVideoElement | nul
   const forwardGuestCallToOtherPeers = useCallback(
     async (sourceSlotId: string, meta: CallParticipant, stream: MediaStream) => {
       if (roleRef.current !== 'host') return;
+      const liveTracks = stream.getTracks().filter((t) => t.readyState === 'live');
+      const liveTrackIds = new Set(liveTracks.map((t) => t.id));
       const entries = Array.from(connectionsRef.current.values());
       for (const other of entries) {
         if (other.slotId === sourceSlotId) continue;
+        if (other.peerId === meta.peerId) continue;
         const existingSenders = other.forwardedCallSenders.get(meta.peerId) || [];
-        existingSenders.forEach((s) => {
-          try {
-            other.pc.removeTrack(s);
-          } catch {
-            // ignore
+        const keptSenders: RTCRtpSender[] = [];
+        let changed = false;
+        for (const s of existingSenders) {
+          const tId = s.track?.id;
+          if (tId && liveTrackIds.has(tId)) {
+            keptSenders.push(s);
+          } else {
+            try {
+              other.pc.removeTrack(s);
+              changed = true;
+            } catch {
+              // ignore
+            }
           }
-        });
-        const newSenders: RTCRtpSender[] = [];
-        stream.getTracks().forEach((track) => {
-          newSenders.push(other.pc.addTrack(track, stream));
-        });
-        other.forwardedCallSenders.set(meta.peerId, newSenders);
-        await renegotiateEntry(other);
+        }
+        const alreadySentIds = new Set(
+          keptSenders.map((s) => s.track?.id).filter((id): id is string => Boolean(id))
+        );
+        for (const track of liveTracks) {
+          if (!alreadySentIds.has(track.id)) {
+            try {
+              keptSenders.push(other.pc.addTrack(track, stream));
+              changed = true;
+            } catch {
+              // ignore
+            }
+          }
+        }
+        other.forwardedCallSenders.set(meta.peerId, keptSenders);
+        if (changed) {
+          await renegotiateEntry(other);
+        }
       }
     },
     [renegotiateEntry]
@@ -704,13 +800,17 @@ export function useTelepartyP2P(videoRef: React.RefObject<HTMLVideoElement | nul
                 active: true,
                 streamId: p.streamId,
               });
-              if (p.stream) {
+              if (p.stream && !entry.forwardedCallSenders.has(p.peerId)) {
                 const newSenders: RTCRtpSender[] = [];
                 p.stream.getTracks().forEach((track) => {
-                  newSenders.push(entry.pc.addTrack(track, p.stream!));
+                  if (track.readyState === 'live') {
+                    newSenders.push(entry.pc.addTrack(track, p.stream!));
+                  }
                 });
-                entry.forwardedCallSenders.set(p.peerId, newSenders);
-                void renegotiateEntry(entry);
+                if (newSenders.length > 0) {
+                  entry.forwardedCallSenders.set(p.peerId, newSenders);
+                  void renegotiateEntry(entry);
+                }
               }
             }
           });
@@ -723,11 +823,24 @@ export function useTelepartyP2P(videoRef: React.RefObject<HTMLVideoElement | nul
               media: mediaRef.current,
               senderName: displayNameRef.current,
             });
+            const isExtStream = isStreamingMode(mediaRef.current.mode) || mediaRef.current.mode === 'youtube';
             sendPacket(dc, {
               type: 'sync:state',
-              isPlaying: video ? !video.paused : playbackSnapshotRef.current.isPlaying,
-              currentTime: video ? video.currentTime || 0 : playbackSnapshotRef.current.currentTime,
-              playbackRate: video ? video.playbackRate || 1 : playbackSnapshotRef.current.playbackRate,
+              isPlaying: isExtStream
+                ? playbackSnapshotRef.current.isPlaying
+                : video
+                  ? !video.paused
+                  : playbackSnapshotRef.current.isPlaying,
+              currentTime: isExtStream
+                ? playbackSnapshotRef.current.currentTime
+                : video
+                  ? video.currentTime || 0
+                  : playbackSnapshotRef.current.currentTime,
+              playbackRate: isExtStream
+                ? playbackSnapshotRef.current.playbackRate
+                : video
+                  ? video.playbackRate || 1
+                  : playbackSnapshotRef.current.playbackRate,
               sentAtWall: Date.now(),
               seq: ++seqRef.current,
               senderId: selfId,
@@ -735,6 +848,7 @@ export function useTelepartyP2P(videoRef: React.RefObject<HTMLVideoElement | nul
               action: 'heartbeat',
             });
           }
+          drainPendingRenegotiation(entry);
         }
       };
 
@@ -870,8 +984,19 @@ export function useTelepartyP2P(videoRef: React.RefObject<HTMLVideoElement | nul
                 broadcastPacket(packet, entry.slotId);
               }
             } else {
-              const prev = remoteCallMapRef.current.get(packet.peerId);
-              remoteCallMapRef.current.set(packet.peerId, {
+              let prev = remoteCallMapRef.current.get(packet.peerId);
+              // Reconcile any entry that arrived via ontrack before call:state populated streamDirectory
+              if (packet.streamId) {
+                for (const [k, existing] of remoteCallMapRef.current.entries()) {
+                  if (k !== packet.peerId && existing.streamId === packet.streamId) {
+                    if (!prev?.stream && existing.stream) {
+                      prev = existing;
+                    }
+                    remoteCallMapRef.current.delete(k);
+                  }
+                }
+              }
+              const updated: CallParticipant = {
                 peerId: packet.peerId,
                 name: packet.name,
                 color: packet.color,
@@ -880,10 +1005,14 @@ export function useTelepartyP2P(videoRef: React.RefObject<HTMLVideoElement | nul
                 active: true,
                 streamId: packet.streamId || prev?.streamId,
                 stream: prev?.stream || null,
-              });
+              };
+              remoteCallMapRef.current.set(packet.peerId, updated);
               flushRemoteCallParticipants();
               if (roleRef.current === 'host') {
                 broadcastPacket(packet, entry.slotId);
+                if (updated.stream) {
+                  void forwardGuestCallToOtherPeers(entry.slotId, updated, updated.stream);
+                }
               }
             }
             break;
@@ -968,15 +1097,43 @@ export function useTelepartyP2P(videoRef: React.RefObject<HTMLVideoElement | nul
             if (packet.streamDirectory) {
               packet.streamDirectory.forEach((meta) => {
                 streamDirectoryRef.current.set(meta.streamId, meta);
+                if (meta.purpose === 'call' && meta.peerId !== selfId) {
+                  // Reconcile any mis-keyed participant entry that shares this streamId
+                  let existingStream: MediaStream | null = null;
+                  for (const [k, p] of remoteCallMapRef.current.entries()) {
+                    if (p.streamId === meta.streamId && k !== meta.peerId) {
+                      if (p.stream) existingStream = p.stream;
+                      remoteCallMapRef.current.delete(k);
+                    }
+                  }
+                  const cur = remoteCallMapRef.current.get(meta.peerId);
+                  if (existingStream || cur) {
+                    remoteCallMapRef.current.set(meta.peerId, {
+                      peerId: meta.peerId,
+                      name: meta.peerName,
+                      color: meta.peerColor,
+                      camOn: meta.camOn ?? cur?.camOn ?? Boolean(existingStream?.getVideoTracks().length),
+                      micOn: meta.micOn ?? cur?.micOn ?? Boolean(existingStream?.getAudioTracks().length),
+                      active: true,
+                      streamId: meta.streamId,
+                      stream: cur?.stream || existingStream,
+                    });
+                    flushRemoteCallParticipants();
+                  }
+                }
               });
             }
             const isPolite = roleRef.current === 'guest';
             const offerCollision = entry.makingOffer || entry.pc.signalingState !== 'stable';
             const ignoreOffer = !isPolite && offerCollision;
             if (ignoreOffer) {
+              entry.pendingRenegotiate = true;
               return;
             }
             try {
+              if (offerCollision && isPolite && entry.pc.signalingState === 'have-local-offer') {
+                await entry.pc.setLocalDescription({ type: 'rollback' });
+              }
               await entry.pc.setRemoteDescription({ type: 'offer', sdp: packet.sdp });
               const answer = await entry.pc.createAnswer();
               await entry.pc.setLocalDescription(answer);
@@ -986,17 +1143,23 @@ export function useTelepartyP2P(videoRef: React.RefObject<HTMLVideoElement | nul
                   sdp: entry.pc.localDescription.sdp,
                 });
               }
+              drainPendingRenegotiation(entry);
             } catch {
-              // ignore transient renegotiation errors
+              entry.pendingRenegotiate = true;
+              drainPendingRenegotiation(entry);
             }
             break;
           }
 
           case 'renegotiate:answer': {
             try {
-              await entry.pc.setRemoteDescription({ type: 'answer', sdp: packet.sdp });
+              if (entry.pc.signalingState === 'have-local-offer') {
+                await entry.pc.setRemoteDescription({ type: 'answer', sdp: packet.sdp });
+              }
             } catch {
               // ignore
+            } finally {
+              drainPendingRenegotiation(entry);
             }
             break;
           }
@@ -1008,7 +1171,9 @@ export function useTelepartyP2P(videoRef: React.RefObject<HTMLVideoElement | nul
       appendSystemMessage,
       applyRemoteSync,
       broadcastPacket,
+      drainPendingRenegotiation,
       flushRemoteCallParticipants,
+      forwardGuestCallToOtherPeers,
       removeForwardedGuestCall,
       renegotiateEntry,
       selfColor,
@@ -1035,6 +1200,7 @@ export function useTelepartyP2P(videoRef: React.RefObject<HTMLVideoElement | nul
         driftMs: null,
         clockOffsetMs: 0,
         makingOffer: false,
+        pendingRenegotiate: false,
         broadcastSenders: [],
         callSenders: [],
         forwardedCallSenders: new Map(),
@@ -1058,7 +1224,7 @@ export function useTelepartyP2P(videoRef: React.RefObject<HTMLVideoElement | nul
 
       pc.ontrack = (event) => {
         const stream = event.streams[0] || new MediaStream([event.track]);
-        const dirMeta = streamDirectoryRef.current.get(stream.id);
+        const dirMeta = findStreamOwnerByStreamId(stream.id);
 
         const isBroadcast =
           dirMeta?.purpose === 'broadcast' ||
@@ -1078,6 +1244,7 @@ export function useTelepartyP2P(videoRef: React.RefObject<HTMLVideoElement | nul
 
         // Otherwise this is a Peer Video / Voice Call stream
         const targetPeerId = dirMeta?.peerId || entry.peerId;
+        if (targetPeerId === selfId) return;
         const targetName = dirMeta?.peerName || entry.name;
         const targetColor = dirMeta?.peerColor || entry.color;
 
@@ -1116,7 +1283,7 @@ export function useTelepartyP2P(videoRef: React.RefObject<HTMLVideoElement | nul
       connectionsRef.current.set(slotId, entry);
       return entry;
     },
-    [flushRemoteCallParticipants, forwardGuestCallToOtherPeers, selfId, syncPeersState]
+    [findStreamOwnerByStreamId, flushRemoteCallParticipants, forwardGuestCallToOtherPeers, selfId, syncPeersState]
   );
 
   // Attach any active local broadcast & call streams before generating an offer
@@ -1855,29 +2022,59 @@ export function useTelepartyP2P(videoRef: React.RefObject<HTMLVideoElement | nul
       });
 
       const video = videoRef.current;
-      if (
-        roleRef.current === 'host' &&
-        video &&
-        !video.paused &&
-        !video.srcObject &&
-        mediaRef.current.mode !== 'none'
-      ) {
-        broadcastPacket({
-          type: 'sync:state',
-          isPlaying: true,
-          currentTime: video.currentTime,
-          playbackRate: video.playbackRate,
-          sentAtWall: Date.now(),
-          seq: ++seqRef.current,
-          senderId: selfId,
-          senderName: displayNameRef.current,
-          action: 'heartbeat',
-        });
+      const isExternalPlayer =
+        isStreamingMode(mediaRef.current.mode) || mediaRef.current.mode === 'youtube';
+      if (roleRef.current === 'host' && mediaRef.current.mode !== 'none') {
+        if (isExternalPlayer && playbackSnapshotRef.current.isPlaying) {
+          broadcastPacket({
+            type: 'sync:state',
+            isPlaying: true,
+            currentTime: playbackSnapshotRef.current.currentTime,
+            playbackRate: playbackSnapshotRef.current.playbackRate || 1,
+            sentAtWall: Date.now(),
+            seq: ++seqRef.current,
+            senderId: selfId,
+            senderName: displayNameRef.current,
+            action: 'heartbeat',
+          });
+        } else if (video && !video.paused && !video.srcObject) {
+          broadcastPacket({
+            type: 'sync:state',
+            isPlaying: true,
+            currentTime: video.currentTime,
+            playbackRate: video.playbackRate,
+            sentAtWall: Date.now(),
+            seq: ++seqRef.current,
+            senderId: selfId,
+            senderName: displayNameRef.current,
+            action: 'heartbeat',
+          });
+        }
       }
     }, 2500);
 
     return () => clearInterval(interval);
   }, [broadcastPacket, selfId, sendPacket, videoRef]);
+
+  const updateExternalPlaybackSnapshot = useCallback(
+    (snap: { isPlaying?: boolean; currentTime?: number; playbackRate?: number }) => {
+      playbackSnapshotRef.current = {
+        isPlaying:
+          typeof snap.isPlaying === 'boolean'
+            ? snap.isPlaying
+            : playbackSnapshotRef.current.isPlaying,
+        currentTime:
+          typeof snap.currentTime === 'number' && Number.isFinite(snap.currentTime)
+            ? snap.currentTime
+            : playbackSnapshotRef.current.currentTime,
+        playbackRate:
+          typeof snap.playbackRate === 'number' && Number.isFinite(snap.playbackRate)
+            ? snap.playbackRate
+            : playbackSnapshotRef.current.playbackRate,
+      };
+    },
+    []
+  );
 
   const clearCallError = useCallback(() => setCallError(null), []);
 
@@ -2487,6 +2684,7 @@ export function useTelepartyP2P(videoRef: React.RefObject<HTMLVideoElement | nul
     joinWithInviteToken,
     joinLocalTabRoom,
     emitVideoSync,
+    updateExternalPlaybackSnapshot,
     loadVideoUrl,
     loadLocalFile,
     broadcastCurrentVideoElement,

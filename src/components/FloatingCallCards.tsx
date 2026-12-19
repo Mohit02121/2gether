@@ -284,6 +284,7 @@ const FloatingCallCardItem: React.FC<FloatingCallCardItemProps> = ({
         <div className="relative aspect-video w-full bg-[#090A0D]">
           <video
             ref={videoElRef}
+            data-call-video-peer={participant.peerId}
             playsInline
             webkit-playsinline="true"
             autoPlay

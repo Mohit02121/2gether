@@ -232,6 +232,7 @@ export default function App() {
             inviteUrl={activeInviteUrl}
             reactions={p2p.reactions}
             onEmitSync={p2p.emitVideoSync}
+            onExternalPlaybackSnapshot={p2p.updateExternalPlaybackSnapshot}
             remoteSyncCommand={p2p.remoteSyncCommand}
             onSendReaction={p2p.sendReaction}
             onSendChat={p2p.sendChatMessage}
@@ -327,7 +328,7 @@ export default function App() {
               />
               <div>
                 <h2 className="font-display text-lg sm:text-xl font-bold text-[#F4F4F5]">
-                  cowatch Browser Extension (v1.5.0)
+                  cowatch Browser Extension (v1.5.1)
                 </h2>
                 <p className="mt-1 text-sm text-[#9CA3AF] max-w-2xl">
                   Watch directly inside your favorite streaming site with the docked party sidebar, live floating video call cards, chat notifications, and automatic Play / Pause / Seek sync.

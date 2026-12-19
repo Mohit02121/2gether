@@ -1458,8 +1458,8 @@
 
     const canvas = document.createElement('canvas');
     canvas.className = 'call-card-canvas hidden';
-    canvas.width = 240;
-    canvas.height = 135;
+    canvas.width = 192;
+    canvas.height = 108;
     const ctx = canvas.getContext('2d');
 
     const avatar = document.createElement('div');
@@ -1756,6 +1756,9 @@
       });
       streamPort.onDisconnect.addListener(() => {
         streamPort = null;
+        if (isContextValid() && isWatchPage()) {
+          window.setTimeout(ensureStreamPort, 400);
+        }
       });
     } catch {
       streamPort = null;
@@ -1820,14 +1823,17 @@
   }
 
   let requestedInitialState = false;
+  let lastStateRequestAt = 0;
   function tickMount() {
     if (!isContextValid()) return;
     if (isWatchPage()) {
       ensureOverlay();
       ensureStreamPort();
       updateLayoutDocking();
-      if (!requestedInitialState) {
+      const now = Date.now();
+      if (!requestedInitialState || (!appLinked && now - lastStateRequestAt > 3000)) {
         requestedInitialState = true;
+        lastStateRequestAt = now;
         safeSendMessage({ type: 'NETFLIX_REQUEST_STATE' });
         window.postMessage(
           { channel: 'tp-netflix-main', dir: 'iso-to-main', type: 'REQUEST_SNAPSHOT' },
@@ -1839,6 +1845,7 @@
       }
     } else {
       requestedInitialState = false;
+      lastStateRequestAt = 0;
       clearCallCardsDom();
       document.documentElement.classList.remove('tp-plus-docked', 'tp-plus-fullscreen');
       if (overlayHost && overlayHost.parentElement) {

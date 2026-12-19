@@ -222,7 +222,8 @@
           ? Number(player.getCurrentTime()) / 1000
           : Number(video ? video.currentTime : 0);
 
-      if (cmd.action === 'seek' || Math.abs(currentSec - cmd.currentTime) > 0.75) {
+      const driftLimit = cmd.action === 'heartbeat' ? 1.25 : 0.65;
+      if (cmd.action === 'seek' || Math.abs(currentSec - cmd.currentTime) > driftLimit) {
         if (player && typeof player.seek === 'function') {
           player.seek(Math.max(0, Math.round(cmd.currentTime * 1000)));
         } else if (video) {
