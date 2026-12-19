@@ -18,7 +18,7 @@ import {
   ReactionBurst,
   StreamOwnerMeta,
   SyncLogEntry,
-} from '../types/teleparty';
+} from '../types/cowatch';
 
 export interface TurnConfig {
   url: string;
@@ -35,7 +35,7 @@ const DEFAULT_STUN_SERVERS: RTCIceServer[] = [
 
 export function loadTurnConfig(): TurnConfig {
   try {
-    const raw = localStorage.getItem('tp_plus_turn');
+    const raw = localStorage.getItem('cowatch_turn');
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<TurnConfig>;
       return {
@@ -77,7 +77,7 @@ function summarizeSdpCandidates(sdp: string): string {
 }
 
 const PEER_COLORS = ['#E5A93B', '#60A5FA', '#34D399', '#F472B6', '#A78BFA', '#FB923C'];
-const LOCAL_SIGNAL_CHANNEL = 'teleparty-plus-local-signal';
+const LOCAL_SIGNAL_CHANNEL = 'cowatch-local-signal';
 
 function randomId(prefix = 'id'): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -150,11 +150,11 @@ interface InternalPeerConn {
   forwardedCallSenders: Map<string, RTCRtpSender[]>; // remotePeerId -> senders
 }
 
-export function useTelepartyP2P(videoRef: React.RefObject<HTMLVideoElement | null>) {
+export function useCowatchP2P(videoRef: React.RefObject<HTMLVideoElement | null>) {
   const [selfId] = useState(() => randomId('peer'));
   const [displayName, setDisplayName] = useState<string>(() => {
     try {
-      return localStorage.getItem('tp_plus_name') || 'Viewer ' + Math.floor(100 + Math.random() * 899);
+      return localStorage.getItem('cowatch_name') || 'Viewer ' + Math.floor(100 + Math.random() * 899);
     } catch {
       return 'Viewer';
     }
@@ -196,7 +196,7 @@ export function useTelepartyP2P(videoRef: React.RefObject<HTMLVideoElement | nul
   const updateTurnConfig = useCallback((next: TurnConfig) => {
     setTurnConfig(next);
     try {
-      localStorage.setItem('tp_plus_turn', JSON.stringify(next));
+      localStorage.setItem('cowatch_turn', JSON.stringify(next));
     } catch {
       // ignore
     }
@@ -263,7 +263,7 @@ export function useTelepartyP2P(videoRef: React.RefObject<HTMLVideoElement | nul
   useEffect(() => {
     displayNameRef.current = displayName;
     try {
-      localStorage.setItem('tp_plus_name', displayName);
+      localStorage.setItem('cowatch_name', displayName);
     } catch {
       // ignore storage failure
     }
@@ -1329,7 +1329,7 @@ export function useTelepartyP2P(videoRef: React.RefObject<HTMLVideoElement | nul
       const entry = createPeerEntry(slotId, 'guest');
       attachActiveLocalStreamsToEntry(entry);
 
-      const dc = entry.pc.createDataChannel('teleparty-sync', { ordered: true });
+      const dc = entry.pc.createDataChannel('cowatch-sync', { ordered: true });
       attachDataChannelHandlers(entry, dc);
 
       const offer = await entry.pc.createOffer();
@@ -1373,7 +1373,7 @@ export function useTelepartyP2P(videoRef: React.RefObject<HTMLVideoElement | nul
     const entry = createPeerEntry(slotId, 'guest');
     attachActiveLocalStreamsToEntry(entry);
 
-    const dc = entry.pc.createDataChannel('teleparty-sync', { ordered: true });
+    const dc = entry.pc.createDataChannel('cowatch-sync', { ordered: true });
     attachDataChannelHandlers(entry, dc);
 
     const offer = await entry.pc.createOffer();
@@ -1654,7 +1654,7 @@ export function useTelepartyP2P(videoRef: React.RefObject<HTMLVideoElement | nul
         const entry = createPeerEntry(slotId, 'guest');
         attachActiveLocalStreamsToEntry(entry);
 
-        const dc = entry.pc.createDataChannel('teleparty-sync', { ordered: true });
+        const dc = entry.pc.createDataChannel('cowatch-sync', { ordered: true });
         attachDataChannelHandlers(entry, dc);
 
         conn.on('data', async (raw) => {

@@ -8,7 +8,7 @@ import {
   VideoOff,
   Volume2,
 } from 'lucide-react';
-import { CallParticipant } from '../types/teleparty';
+import { CallParticipant } from '../types/cowatch';
 
 interface CardLayout {
   x: number; // px from left of stage

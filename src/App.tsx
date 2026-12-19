@@ -5,7 +5,7 @@ import { Header } from './components/Header';
 import { PartySidebar } from './components/PartySidebar';
 import { SpecsAndDeployModal } from './components/SpecsAndDeployModal';
 import { VideoStage } from './components/VideoStage';
-import { useTelepartyP2P } from './hooks/useTelepartyP2P';
+import { useCowatchP2P } from './hooks/useCowatchP2P';
 import { downloadCowatchExtensionZip } from './lib/netflixExtensionZip';
 import {
   playMessageChime,
@@ -15,11 +15,11 @@ import {
 } from './lib/notifications';
 
 const BASE_TITLE = 'cowatch — Peer-to-Peer Watch Party';
-const SOUND_PREF_KEY = 'tp_plus_chat_sound';
+const SOUND_PREF_KEY = 'cowatch_chat_sound';
 
 export default function App() {
   const videoRef = useRef<HTMLVideoElement | null>(null);
-  const p2p = useTelepartyP2P(videoRef);
+  const p2p = useCowatchP2P(videoRef);
 
   const [connectOpen, setConnectOpen] = useState(false);
   const [specsOpen, setSpecsOpen] = useState(false);
@@ -43,8 +43,10 @@ export default function App() {
     text: string;
   } | null>(null);
 
-  const lastSeenMsgIdRef = useRef<string | null>(
-    p2p.messages.length > 0 ? p2p.messages[p2p.messages.length - 1].id : null
+  const [streamWidgetActive, setStreamWidgetActive] = useState(false);
+
+  const notifiedMsgIdsRef = useRef<Set<string>>(
+    new Set(p2p.messages.map((m) => m.id))
   );
   const toastTimerRef = useRef<number | null>(null);
 
@@ -98,30 +100,29 @@ export default function App() {
     }
   }, [unreadCount]);
 
-  // Play chime + show toast + notify when someone else sends a chat message
+  // Play chime + show toast + notify EXACTLY ONCE per incoming chat message
   useEffect(() => {
     if (p2p.messages.length === 0) return;
-    const newest = p2p.messages[p2p.messages.length - 1];
-    if (newest.id === lastSeenMsgIdRef.current) return;
 
-    // Collect all unseen messages since last seen ID (or just newest if first time)
-    let unseen = [newest];
-    if (lastSeenMsgIdRef.current) {
-      const idx = p2p.messages.findIndex((m) => m.id === lastSeenMsgIdRef.current);
-      if (idx >= 0) {
-        unseen = p2p.messages.slice(idx + 1);
-      }
+    const unseenFromOthers = p2p.messages.filter((m) => {
+      if (notifiedMsgIdsRef.current.has(m.id)) return false;
+      notifiedMsgIdsRef.current.add(m.id);
+      return !m.isSystem && m.senderId !== p2p.selfId;
+    });
+
+    if (notifiedMsgIdsRef.current.size > 400) {
+      const ids = Array.from(notifiedMsgIdsRef.current);
+      notifiedMsgIdsRef.current = new Set(ids.slice(-200));
     }
-    lastSeenMsgIdRef.current = newest.id;
 
-    const incomingFromOthers = unseen.filter(
-      (m) => !m.isSystem && m.senderId !== p2p.selfId
-    );
-    if (incomingFromOthers.length === 0) return;
+    if (unseenFromOthers.length === 0) return;
 
-    const latestIncoming = incomingFromOthers[incomingFromOthers.length - 1];
+    const latestIncoming = unseenFromOthers[unseenFromOthers.length - 1];
+    // When user is watching inside the Netflix/Prime/Hotstar tab via the cowatch extension,
+    // that visible streaming tab plays the chime & shows the toast once — do NOT double-alert here.
+    const handledByStreamingWidget = document.hidden && streamWidgetActive;
 
-    if (chatSoundEnabled) {
+    if (!handledByStreamingWidget && chatSoundEnabled) {
       playMessageChime();
     }
 
@@ -137,10 +138,16 @@ export default function App() {
     }, 4200);
 
     if (document.hidden) {
-      setUnreadCount((c) => c + incomingFromOthers.length);
-      showBrowserChatNotification(latestIncoming.senderName, latestIncoming.text);
+      setUnreadCount((c) => c + unseenFromOthers.length);
+      if (!handledByStreamingWidget) {
+        showBrowserChatNotification(
+          latestIncoming.senderName,
+          latestIncoming.text,
+          latestIncoming.id
+        );
+      }
     }
-  }, [chatSoundEnabled, p2p.messages, p2p.selfId]);
+  }, [chatSoundEnabled, p2p.messages, p2p.selfId, streamWidgetActive]);
 
   useEffect(() => {
     return () => {
@@ -233,6 +240,7 @@ export default function App() {
             reactions={p2p.reactions}
             onEmitSync={p2p.emitVideoSync}
             onExternalPlaybackSnapshot={p2p.updateExternalPlaybackSnapshot}
+            onStreamingWidgetState={setStreamWidgetActive}
             remoteSyncCommand={p2p.remoteSyncCommand}
             onSendReaction={p2p.sendReaction}
             onSendChat={p2p.sendChatMessage}
@@ -328,7 +336,7 @@ export default function App() {
               />
               <div>
                 <h2 className="font-display text-lg sm:text-xl font-bold text-[#F4F4F5]">
-                  cowatch Browser Extension (v1.5.1)
+                  cowatch Browser Extension (v1.5.3)
                 </h2>
                 <p className="mt-1 text-sm text-[#9CA3AF] max-w-2xl">
                   Watch directly inside your favorite streaming site with the docked party sidebar, live floating video call cards, chat notifications, and automatic Play / Pause / Seek sync.

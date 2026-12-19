@@ -116,9 +116,16 @@ export function playMessageChime(): void {
   }
 }
 
+const notifiedBrowserMsgIds = new Set<string>();
+
 /** Show optional native browser notification when the tab is hidden and user granted permission. */
-export function showBrowserChatNotification(senderName: string, text: string): void {
+export function showBrowserChatNotification(
+  senderName: string,
+  text: string,
+  msgId?: string
+): void {
   try {
+    if (msgId && notifiedBrowserMsgIds.has(msgId)) return;
     if (
       typeof document === 'undefined' ||
       !document.hidden ||
@@ -127,10 +134,17 @@ export function showBrowserChatNotification(senderName: string, text: string): v
     ) {
       return;
     }
+    if (msgId) {
+      notifiedBrowserMsgIds.add(msgId);
+      if (notifiedBrowserMsgIds.size > 200) {
+        const first = notifiedBrowserMsgIds.values().next().value;
+        if (first) notifiedBrowserMsgIds.delete(first);
+      }
+    }
     const n = new Notification(`${senderName} · cowatch`, {
       body: text.slice(0, 120),
       icon: '/assets/aistudio/cowatch_icon_fbd6f390.png',
-      tag: 'cowatch-chat',
+      tag: msgId ? `cowatch-chat-${msgId}` : 'cowatch-chat',
     });
     window.setTimeout(() => n.close(), 4000);
   } catch {

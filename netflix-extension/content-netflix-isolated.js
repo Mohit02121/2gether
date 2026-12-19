@@ -1,7 +1,7 @@
 (function () {
   const SIDEBAR_WIDTH = 340;
-  const STORAGE_SIDEBAR_PREF = 'tp_plus_netflix_sidebar_open';
-  const STORAGE_SOUND_PREF = 'tp_plus_ext_chat_sound';
+  const STORAGE_SIDEBAR_PREF = 'cowatch_sidebar_open';
+  const STORAGE_SOUND_PREF = 'cowatch_ext_chat_sound';
 
   function detectPlatform() {
     const h = window.location.hostname.toLowerCase();
@@ -40,7 +40,7 @@
     try {
       window.postMessage(
         {
-          channel: 'tp-netflix-main',
+          channel: 'cowatch-stream-main',
           dir: 'iso-to-main',
           type: 'DUCK_AUDIO',
           factor: 0.5,
@@ -158,10 +158,30 @@
   let shadow = null;
   let layoutStyleEl = null;
   let sidebarOpen = true;
+  const STORAGE_NOTIFIED_IDS = 'cowatch_ext_notified_ids';
   let soundEnabled = true;
   let unreadCount = 0;
-  let lastSeenMsgKey = null;
   let initializedMsgTracker = false;
+  let lastChimeAt = 0;
+  const notifiedMsgIds = new Set();
+  try {
+    const savedIds = JSON.parse(sessionStorage.getItem(STORAGE_NOTIFIED_IDS) || '[]');
+    if (Array.isArray(savedIds)) {
+      savedIds.forEach((id) => {
+        if (typeof id === 'string') notifiedMsgIds.add(id);
+      });
+    }
+  } catch {
+    // ignore sessionStorage failure
+  }
+  function saveNotifiedIds() {
+    try {
+      const arr = Array.from(notifiedMsgIds).slice(-120);
+      sessionStorage.setItem(STORAGE_NOTIFIED_IDS, JSON.stringify(arr));
+    } catch {
+      // ignore
+    }
+  }
   let activeTab = 'chat'; // 'chat' | 'people'
   let appLinked = false;
   let lastLocalState = {
@@ -213,35 +233,35 @@
   function ensureLayoutStyle() {
     if (layoutStyleEl && document.head.contains(layoutStyleEl)) return;
     layoutStyleEl = document.createElement('style');
-    layoutStyleEl.id = 'tp-plus-netflix-layout-css';
+    layoutStyleEl.id = 'cowatch-layout-css';
     layoutStyleEl.textContent = `
-      html.tp-plus-docked,
-      html.tp-plus-docked body {
+      html.cowatch-docked,
+      html.cowatch-docked body {
         overflow-x: hidden !important;
       }
-      html.tp-plus-docked body {
+      html.cowatch-docked body {
         width: calc(100vw - ${SIDEBAR_WIDTH}px) !important;
         max-width: calc(100vw - ${SIDEBAR_WIDTH}px) !important;
       }
-      html.tp-plus-docked .watch-video,
-      html.tp-plus-docked [data-uia="watch-video"],
-      html.tp-plus-docked .sizing-wrapper,
-      html.tp-plus-docked .nf-player-container,
-      html.tp-plus-docked .VideoContainer,
-      html.tp-plus-docked [data-uia="player"],
-      html.tp-plus-docked #dv-web-player,
-      html.tp-plus-docked .atvwebplayersdk-overlays-container,
-      html.tp-plus-docked [data-testid="player-container"],
-      html.tp-plus-docked [class*="shaka-video-container"] {
+      html.cowatch-docked .watch-video,
+      html.cowatch-docked [data-uia="watch-video"],
+      html.cowatch-docked .sizing-wrapper,
+      html.cowatch-docked .nf-player-container,
+      html.cowatch-docked .VideoContainer,
+      html.cowatch-docked [data-uia="player"],
+      html.cowatch-docked #dv-web-player,
+      html.cowatch-docked .atvwebplayersdk-overlays-container,
+      html.cowatch-docked [data-testid="player-container"],
+      html.cowatch-docked [class*="shaka-video-container"] {
         width: calc(100vw - ${SIDEBAR_WIDTH}px) !important;
         max-width: calc(100vw - ${SIDEBAR_WIDTH}px) !important;
         right: ${SIDEBAR_WIDTH}px !important;
         box-sizing: border-box !important;
       }
-      html.tp-plus-docked.tp-plus-fullscreen .watch-video,
-      html.tp-plus-docked.tp-plus-fullscreen [data-uia="watch-video"],
-      html.tp-plus-docked.tp-plus-fullscreen #dv-web-player,
-      html.tp-plus-docked.tp-plus-fullscreen [data-testid="player-container"] {
+      html.cowatch-docked.cowatch-fullscreen .watch-video,
+      html.cowatch-docked.cowatch-fullscreen [data-uia="watch-video"],
+      html.cowatch-docked.cowatch-fullscreen #dv-web-player,
+      html.cowatch-docked.cowatch-fullscreen [data-testid="player-container"] {
         width: 100vw !important;
         max-width: 100vw !important;
         right: 0 !important;
@@ -255,9 +275,9 @@
   function updateLayoutDocking() {
     const onWatch = isWatchPage();
     const shouldDock = onWatch && sidebarOpen;
-    document.documentElement.classList.toggle('tp-plus-docked', shouldDock);
+    document.documentElement.classList.toggle('cowatch-docked', shouldDock);
     document.documentElement.classList.toggle(
-      'tp-plus-fullscreen',
+      'cowatch-fullscreen',
       Boolean(document.fullscreenElement)
     );
     window.dispatchEvent(new Event('resize'));
@@ -280,7 +300,7 @@
     }
 
     overlayHost = document.createElement('div');
-    overlayHost.id = 'tp-plus-netflix-root';
+    overlayHost.id = 'cowatch-root';
     overlayHost.style.position = 'fixed';
     overlayHost.style.inset = '0';
     overlayHost.style.pointerEvents = 'none';
@@ -350,7 +370,7 @@
           color: #D1D5DB;
         }
 
-        /* Docked Full-Height Right Sidebar (Teleparty Original style) */
+        /* Docked Full-Height Right Sidebar (Docked right-edge style) */
         .sidebar {
           pointer-events: auto;
           position: fixed;
@@ -953,7 +973,7 @@
       const nextPlaying = !lastLocalState.isPlaying;
       window.postMessage(
         {
-          channel: 'tp-netflix-main',
+          channel: 'cowatch-stream-main',
           dir: 'iso-to-main',
           type: 'LOCAL_CMD',
           command: { action: nextPlaying ? 'play' : 'pause', isPlaying: nextPlaying },
@@ -965,7 +985,7 @@
     shadow.getElementById('resync-btn').addEventListener('click', () => {
       const plat = detectPlatform();
       window.postMessage(
-        { channel: 'tp-netflix-main', dir: 'iso-to-main', type: 'REQUEST_SNAPSHOT' },
+        { channel: 'cowatch-stream-main', dir: 'iso-to-main', type: 'REQUEST_SNAPSHOT' },
         '*'
       );
       safeSendMessage({
@@ -1259,30 +1279,51 @@
       }
     }
 
-    // Render Chat messages only when messages change + play chime / show toast / unread badge on new incoming messages
+    // Render Chat messages only when messages change + play chime / show toast / unread badge EXACTLY ONCE per message ID
     const msgsEl = shadow.getElementById('msgs');
     if (msgsEl) {
       const list = Array.isArray(latestState.messages) ? latestState.messages.slice(-40) : [];
-      const newest = list.length > 0 ? list[list.length - 1] : null;
-      const newestKey = newest ? newest.id || `${newest.timestamp}-${newest.senderName}-${newest.text}` : null;
+      const getMsgKey = (m) =>
+        m ? m.id || `${m.timestamp || 0}-${m.senderId || m.senderName || ''}-${m.text || ''}` : '';
+
       if (!initializedMsgTracker) {
         initializedMsgTracker = true;
-        lastSeenMsgKey = newestKey;
-      } else if (newestKey && newestKey !== lastSeenMsgKey) {
-        let newSlice = [newest];
-        if (lastSeenMsgKey) {
-          const prevIdx = list.findIndex(
-            (m) => (m.id || `${m.timestamp}-${m.senderName}-${m.text}`) === lastSeenMsgKey
-          );
-          if (prevIdx >= 0) newSlice = list.slice(prevIdx + 1);
+        let changed = false;
+        for (const m of list) {
+          const k = getMsgKey(m);
+          if (k && !notifiedMsgIds.has(k)) {
+            notifiedMsgIds.add(k);
+            changed = true;
+          }
         }
-        lastSeenMsgKey = newestKey;
-        const incoming = newSlice.filter(
-          (m) => m && !m.isSystem && (!latestState.selfId || m.senderId !== latestState.selfId)
-        );
+        if (changed) saveNotifiedIds();
+      } else {
+        const incoming = [];
+        let changed = false;
+        for (const m of list) {
+          const k = getMsgKey(m);
+          if (!k || notifiedMsgIds.has(k)) continue;
+          notifiedMsgIds.add(k);
+          changed = true;
+          if (!m.isSystem && (!latestState.selfId || m.senderId !== latestState.selfId)) {
+            incoming.push(m);
+          }
+        }
+        if (changed) {
+          if (notifiedMsgIds.size > 240) {
+            const trimmed = Array.from(notifiedMsgIds).slice(-120);
+            notifiedMsgIds.clear();
+            trimmed.forEach((id) => notifiedMsgIds.add(id));
+          }
+          saveNotifiedIds();
+        }
         if (incoming.length > 0) {
           const lastIn = incoming[incoming.length - 1];
-          playChatChime();
+          const now = Date.now();
+          if (!document.hidden && now - lastChimeAt > 600) {
+            lastChimeAt = now;
+            playChatChime();
+          }
           const preview = String(lastIn.text || '').slice(0, 72);
           showToast(`${lastIn.senderName || 'Watcher'}: ${preview}`);
           if (!sidebarOpen || activeTab !== 'chat') {
@@ -1739,7 +1780,7 @@
   function ensureStreamPort() {
     if (!isContextValid() || streamPort) return;
     try {
-      streamPort = chrome.runtime.connect({ name: 'tp-stream-bridge' });
+      streamPort = chrome.runtime.connect({ name: 'cowatch-stream-bridge' });
       streamPort.onMessage.addListener((msg) => {
         if (!msg || typeof msg !== 'object') return;
         if (msg.type === 'CALL_STATE' || msg.type === 'CALL_FRAME') {
@@ -1772,7 +1813,7 @@
   });
 
   window.addEventListener('message', (ev) => {
-    if (ev.source !== window || !ev.data || ev.data.channel !== 'tp-netflix-main') return;
+    if (ev.source !== window || !ev.data || ev.data.channel !== 'cowatch-stream-main') return;
     if (ev.data.dir !== 'main-to-iso') return;
     if (ev.data.event) {
       lastLocalState = Object.assign({}, lastLocalState, ev.data.event);
@@ -1794,7 +1835,7 @@
       if (!isContextValid() || !msg) return;
       if (msg.type === 'EXT_SYNC_CMD') {
         window.postMessage(
-          { channel: 'tp-netflix-main', dir: 'iso-to-main', command: msg.command },
+          { channel: 'cowatch-stream-main', dir: 'iso-to-main', command: msg.command },
           '*'
         );
         if (msg.command && msg.command.action && msg.command.action !== 'heartbeat') {
@@ -1836,7 +1877,7 @@
         lastStateRequestAt = now;
         safeSendMessage({ type: 'NETFLIX_REQUEST_STATE' });
         window.postMessage(
-          { channel: 'tp-netflix-main', dir: 'iso-to-main', type: 'REQUEST_SNAPSHOT' },
+          { channel: 'cowatch-stream-main', dir: 'iso-to-main', type: 'REQUEST_SNAPSHOT' },
           '*'
         );
       }
@@ -1847,7 +1888,7 @@
       requestedInitialState = false;
       lastStateRequestAt = 0;
       clearCallCardsDom();
-      document.documentElement.classList.remove('tp-plus-docked', 'tp-plus-fullscreen');
+      document.documentElement.classList.remove('cowatch-docked', 'cowatch-fullscreen');
       if (overlayHost && overlayHost.parentElement) {
         overlayHost.remove();
         overlayHost = null;

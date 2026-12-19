@@ -1,8 +1,8 @@
 (function () {
-  const isTelepartyApp = () =>
-    document.documentElement.dataset.telepartyPlus === '1' ||
+  const isCowatchApp = () =>
+    document.documentElement.dataset.cowatch === '1' ||
     document.title.toLowerCase().includes('cowatch') ||
-    document.title.includes('Teleparty Plus');
+    document.title.includes('cowatch');
 
   let callPort = null;
   let dead = false;
@@ -35,7 +35,7 @@
     }
     if (callPort) return callPort;
     try {
-      callPort = chrome.runtime.connect({ name: 'tp-call-bridge' });
+      callPort = chrome.runtime.connect({ name: 'cowatch-call-bridge' });
       callPort.onDisconnect.addListener(() => {
         callPort = null;
         if (!isContextValid()) {
@@ -83,7 +83,7 @@
 
   function postToApp(payload) {
     window.postMessage(
-      Object.assign({ channel: 'tp-plus-bridge', dir: 'ext-to-app' }, payload),
+      Object.assign({ channel: 'cowatch-bridge', dir: 'ext-to-app' }, payload),
       '*'
     );
   }
@@ -93,9 +93,9 @@
       cleanup();
       return;
     }
-    if (ev.source !== window || !ev.data || ev.data.channel !== 'tp-plus-bridge') return;
+    if (ev.source !== window || !ev.data || ev.data.channel !== 'cowatch-bridge') return;
     if (ev.data.dir !== 'app-to-ext') return;
-    if (!isTelepartyApp()) return;
+    if (!isCowatchApp()) return;
 
     if (ev.data.type === 'PING') {
       safeSend({ type: 'APP_PING' }, (resp) => {
@@ -132,7 +132,7 @@
         cleanup();
         return;
       }
-      if (!msg || !isTelepartyApp()) return;
+      if (!msg || !isCowatchApp()) return;
       if (msg.type === 'EXT_NETFLIX_EVENT') {
         postToApp({ type: 'NETFLIX_EVENT', event: msg.event });
       } else if (msg.type === 'EXT_CHAT_SEND') {
@@ -162,7 +162,7 @@
     cleanup();
   }
 
-  if (isTelepartyApp()) {
+  if (isCowatchApp()) {
     safeSend({ type: 'APP_PING' }, (resp) => {
       if (resp) postToApp({ type: 'BRIDGE_STATUS', status: resp });
     });

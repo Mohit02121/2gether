@@ -1,4 +1,4 @@
-import { SignalEnvelope } from '../types/teleparty';
+import { SignalEnvelope } from '../types/cowatch';
 
 function bytesToBase64Url(bytes: Uint8Array): string {
   let binary = '';

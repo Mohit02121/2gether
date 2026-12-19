@@ -7,8 +7,8 @@ const STREAM_QUERY = [
   'https://*.hotstar.com/*',
   'https://*.jiohotstar.com/*',
 ];
-const STORAGE_KEY_APPS = 'tp_app_tab_ids';
-const STORAGE_KEY_LAST_URL = 'tp_last_app_url';
+const STORAGE_KEY_APPS = 'cowatch_app_tab_ids';
+const STORAGE_KEY_LAST_URL = 'cowatch_last_app_url';
 
 const appCallPorts = new Set();
 const streamPorts = new Set();
@@ -41,7 +41,7 @@ function buildCachedCallFrameMessage() {
 }
 
 chrome.runtime.onConnect.addListener((port) => {
-  if (port.name === 'tp-call-bridge') {
+  if (port.name === 'cowatch-call-bridge') {
     appCallPorts.add(port);
     if (port.sender && port.sender.tab && port.sender.tab.id) {
       void saveAppTab(port.sender.tab.id, port.sender.tab.url);
@@ -100,7 +100,7 @@ chrome.runtime.onConnect.addListener((port) => {
         relayToStreamPorts(lastCallState);
       }
     });
-  } else if (port.name === 'tp-stream-bridge') {
+  } else if (port.name === 'cowatch-stream-bridge') {
     streamPorts.add(port);
     try {
       port.postMessage(buildCachedCallFrameMessage() || lastCallState);
@@ -201,7 +201,7 @@ async function findAppTabs() {
     if (tabIds.has(tab.id)) return true;
     return (
       typeof tab.title === 'string' &&
-      (tab.title.toLowerCase().includes('cowatch') || tab.title.includes('Teleparty Plus'))
+      (tab.title.toLowerCase().includes('cowatch') || tab.title.includes('cowatch'))
     );
   });
 }
@@ -257,7 +257,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       const watchTab = list.find((t) => isStreamingWatchUrl(t.url || '')) || list[0];
       sendResponse({
         ok: true,
-        version: '1.5.1',
+        version: '1.5.3',
         netflixOpen: list.length > 0,
         netflixWatchOpen: Boolean(watchTab && isStreamingWatchUrl(watchTab.url || '')),
         netflixUrl: watchTab ? watchTab.url : null,

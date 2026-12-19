@@ -9,7 +9,7 @@ import {
   VideoOff,
   Volume2,
 } from 'lucide-react';
-import { CallParticipant } from '../types/teleparty';
+import { CallParticipant } from '../types/cowatch';
 
 interface CallTileProps {
   participant: CallParticipant;

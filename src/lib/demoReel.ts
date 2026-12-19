@@ -99,7 +99,7 @@ export function createDemoReelStream(): DemoReelHandle {
     // Subtle cinema caption
     ctx.fillStyle = '#9CA3AF';
     ctx.font = '500 18px "DM Sans", sans-serif';
-    ctx.fillText('TELEPARTY PLUS · P2P LIVE CALIBRATION REEL', cx, cy + 235);
+    ctx.fillText('COWATCH · P2P LIVE CALIBRATION REEL', cx, cy + 235);
 
     // Bottom frame progress bar
     const barW = 540;

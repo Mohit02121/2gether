@@ -7,7 +7,7 @@ import {
   PeerInfo,
   PeerRole,
   SyncLogEntry,
-} from '../types/teleparty';
+} from '../types/cowatch';
 import { formatRoomCode } from '../lib/roomCode';
 import { CallPanel } from './CallPanel';
 

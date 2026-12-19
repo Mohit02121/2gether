@@ -36,7 +36,7 @@ import {
   PeerInfo,
   PeerRole,
   ReactionBurst,
-} from '../types/teleparty';
+} from '../types/cowatch';
 import { FloatingCallCards } from './FloatingCallCards';
 
 interface VideoStageProps {
@@ -64,6 +64,7 @@ interface VideoStageProps {
     currentTime?: number;
     playbackRate?: number;
   }) => void;
+  onStreamingWidgetState?: (active: boolean) => void;
   remoteSyncCommand: {
     isPlaying: boolean;
     currentTime: number;
@@ -164,6 +165,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
   peerCount = 1,
   onEmitSync,
   onExternalPlaybackSnapshot,
+  onStreamingWidgetState,
   remoteSyncCommand,
   onSendReaction,
   onSendChat,
@@ -270,7 +272,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
   }) => {
     window.postMessage(
       {
-        channel: 'tp-plus-bridge',
+        channel: 'cowatch-bridge',
         dir: 'app-to-ext',
         type: 'SYNC_CMD',
         command,
@@ -354,7 +356,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
   const pushOverlayState = () => {
     window.postMessage(
       {
-        channel: 'tp-plus-bridge',
+        channel: 'cowatch-bridge',
         dir: 'app-to-ext',
         type: 'OVERLAY_STATE',
         state: {
@@ -392,19 +394,21 @@ export const VideoStage: React.FC<VideoStageProps> = ({
 
   // Mark document for Netflix Sync Bridge extension & listen to extension events
   useEffect(() => {
-    document.documentElement.dataset.telepartyPlus = '1';
+    document.documentElement.dataset.cowatch = '1';
 
     const pingExtension = () => {
-      window.postMessage({ channel: 'tp-plus-bridge', dir: 'app-to-ext', type: 'PING' }, '*');
+      window.postMessage({ channel: 'cowatch-bridge', dir: 'app-to-ext', type: 'PING' }, '*');
     };
 
     const onBridgeMessage = (ev: MessageEvent) => {
-      if (ev.source !== window || !ev.data || ev.data.channel !== 'tp-plus-bridge') return;
+      if (ev.source !== window || !ev.data || ev.data.channel !== 'cowatch-bridge') return;
       if (ev.data.dir !== 'ext-to-app') return;
 
       if (ev.data.type === 'BRIDGE_STATUS' && ev.data.status) {
+        const watchOpen = Boolean(ev.data.status.netflixWatchOpen);
         setNetflixExtConnected(true);
         setNetflixTabOpen(Boolean(ev.data.status.netflixOpen));
+        if (onStreamingWidgetState) onStreamingWidgetState(watchOpen);
         pushOverlayState();
         if (triggerFramePumpRef.current) triggerFramePumpRef.current();
       }
@@ -412,11 +416,12 @@ export const VideoStage: React.FC<VideoStageProps> = ({
       if (ev.data.type === 'NETFLIX_REQUEST_STATE') {
         setNetflixExtConnected(true);
         setNetflixTabOpen(true);
+        if (onStreamingWidgetState) onStreamingWidgetState(true);
         pushOverlayState();
         const snap = bridgeCallStateRef.current;
         window.postMessage(
           {
-            channel: 'tp-plus-bridge',
+            channel: 'cowatch-bridge',
             dir: 'app-to-ext',
             type: 'CALL_STATE',
             isInCall: snap.isInCall,
@@ -588,6 +593,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
     onSendChat,
     onSendReaction,
     onStartCall,
+    onStreamingWidgetState,
     onToggleCam,
     onToggleMic,
     onUpdateControlPolicy,
@@ -602,7 +608,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
   // Keep extension bridge alive with a steady ping timer that doesn't reset on every chat message
   useEffect(() => {
     const pingExtension = () => {
-      window.postMessage({ channel: 'tp-plus-bridge', dir: 'app-to-ext', type: 'PING' }, '*');
+      window.postMessage({ channel: 'cowatch-bridge', dir: 'app-to-ext', type: 'PING' }, '*');
     };
     pingExtension();
     const pingTimer = window.setInterval(pingExtension, isNetflix ? 2500 : 5000);
@@ -636,7 +642,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
     lastForwardedReactionIdRef.current = newest.id;
     window.postMessage(
       {
-        channel: 'tp-plus-bridge',
+        channel: 'cowatch-bridge',
         dir: 'app-to-ext',
         type: 'REACTION_OUT',
         reaction: { emoji: newest.emoji, senderName: newest.senderName },
@@ -674,7 +680,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
     if (!netflixExtConnected) return;
     window.postMessage(
       {
-        channel: 'tp-plus-bridge',
+        channel: 'cowatch-bridge',
         dir: 'app-to-ext',
         type: 'CALL_STATE',
         isInCall,
@@ -701,8 +707,8 @@ export const VideoStage: React.FC<VideoStageProps> = ({
     selfId,
   ]);
 
-  // Stream live compact JPEG frames (+ voice level) from Teleparty tab to the Netflix/Prime/Hotstar widget
-  // Uses a tiny Web Worker interval so Chrome does NOT throttle frames while the Teleparty tab is in the background
+  // Stream live compact JPEG frames (+ voice level) from cowatch tab to the Netflix/Prime/Hotstar widget
+  // Uses a tiny Web Worker interval so Chrome does NOT throttle frames while the cowatch tab is in the background
   useEffect(() => {
     if (!netflixExtConnected) return;
     const hasParticipants = isInCall || remoteCallParticipants.length > 0;
@@ -891,7 +897,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
 
       window.postMessage(
         {
-          channel: 'tp-plus-bridge',
+          channel: 'cowatch-bridge',
           dir: 'app-to-ext',
           type: 'CALL_FRAME',
           isInCall: snap.isInCall,

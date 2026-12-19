@@ -1,4 +1,4 @@
-# Teleparty Plus
+# cowatch
 
 A **zero-server, peer-to-peer (P2P) WebRTC watch party** web application with real-time video synchronization, live media streaming, synchronized chat, and floating reactions. Designed as a pure static single-page app with **no backend or signaling server required**, built to run across **Android, iOS, macOS, Windows, and Linux** browsers.
 
@@ -13,7 +13,7 @@ A **zero-server, peer-to-peer (P2P) WebRTC watch party** web application with re
 - **Same-Device Tab Discovery:** An optional `BroadcastChannel` listener detects open parties in other tabs on the same browser for 1-click local testing while still running real `RTCPeerConnection` + `RTCDataChannel` transport.
 
 ### 1.2 Real-Time Video Synchronization Engine
-- **Ordered DataChannel Sync (`teleparty-sync`):** Synchronizes `play`, `pause`, `seek`, `playbackRate`, and periodic heartbeats.
+- **Ordered DataChannel Sync (`cowatch-sync`):** Synchronizes `play`, `pause`, `seek`, `playbackRate`, and periodic heartbeats.
 - **RTT & Clock Offset Compensation:** Periodic `ping` / `pong` frames measure round-trip latency and clock offset so target timestamps compensate for network transit time (`rtt / 2`).
 - **Smooth Drift Correction:**
   - Drift between `140ms` and `450ms` gently nudges `playbackRate` (`0.96x` / `1.04x`) without jarring audio skips.
@@ -24,8 +24,8 @@ A **zero-server, peer-to-peer (P2P) WebRTC watch party** web application with re
 ### 1.3 Cross-Platform Media Modes
 - **YouTube URL:** Paste any YouTube link (`youtube.com/watch`, `youtu.be/`, `shorts/`, `live/`) to play and sync play, pause, seek, and speed via the official iframe player API.
 - **Netflix Watch Party (iPad & Cross-Device):** Paste any Netflix watch/title link (`netflix.com/watch/...`) or choose **Netflix Party**. Zero browser extensions required:
-  1. **iPad App 3-2-1 Sync Cue:** Open the native Netflix app in iPad Split View (or PiP) alongside Teleparty Plus, set a start timestamp (`00:00`), and trigger a synchronized `3 · 2 · 1 · GO!` audible beep countdown + live party clock & pause/seek cues across all devices.
-  2. **Broadcast Netflix Tab to iPad:** A desktop Host turns off browser Graphics Acceleration and shares the Netflix tab + audio so iPad/mobile guests watch directly inside Teleparty Plus alongside Chat and Video Call.
+  1. **iPad App 3-2-1 Sync Cue:** Open the native Netflix app in iPad Split View (or PiP) alongside cowatch, set a start timestamp (`00:00`), and trigger a synchronized `3 · 2 · 1 · GO!` audible beep countdown + live party clock & pause/seek cues across all devices.
+  2. **Broadcast Netflix Tab to iPad:** A desktop Host turns off browser Graphics Acceleration and shares the Netflix tab + audio so iPad/mobile guests watch directly inside cowatch alongside Chat and Video Call.
 - **Direct Video URL:** Load any CORS-enabled `.mp4` or `.webm` stream URL (automatically announced to peers).
 - **Local Video File:** Select a video from phone or laptop storage (`<input type="file" accept="video/*">`); peers can either sync timestamps on matching local files or, on browsers supporting `captureStream()`, the host can stream the video directly over WebRTC.
 - **Screen / Tab Broadcast (`getDisplayMedia`):** Desktop hosts can share a browser tab or window with audio; active peer connections renegotiate automatically over the open `RTCDataChannel`.
@@ -63,7 +63,7 @@ A **zero-server, peer-to-peer (P2P) WebRTC watch party** web application with re
 
 ## 3. How to Deploy (Zero Server Required)
 
-Teleparty Plus compiles into a pure static bundle (`dist/`). Any static host works out of the box—**HTTPS is recommended** (and required by browsers for screen sharing and clipboard APIs on non-localhost domains).
+cowatch compiles into a pure static bundle (`dist/`). Any static host works out of the box—**HTTPS is recommended** (and required by browsers for screen sharing and clipboard APIs on non-localhost domains).
 
 ### Local Development
 ```bash

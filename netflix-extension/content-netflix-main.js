@@ -165,7 +165,7 @@
     if (!snap.hasVideo && action !== 'tick') return;
     window.postMessage(
       {
-        channel: 'tp-netflix-main',
+        channel: 'cowatch-stream-main',
         dir: 'main-to-iso',
         event: Object.assign({ action }, snap),
       },
@@ -312,7 +312,7 @@
   }
 
   window.addEventListener('message', (ev) => {
-    if (ev.source !== window || !ev.data || ev.data.channel !== 'tp-netflix-main') return;
+    if (ev.source !== window || !ev.data || ev.data.channel !== 'cowatch-stream-main') return;
     if (ev.data.dir !== 'iso-to-main') return;
 
     if (ev.data.type === 'REQUEST_SNAPSHOT') {

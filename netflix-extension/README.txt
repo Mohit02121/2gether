@@ -1,4 +1,4 @@
-cowatch Browser Extension (v1.5.1)
+cowatch Browser Extension (v1.5.3)
 =================================
 
 Supports: Netflix, Amazon Prime Video, and Hotstar / JioHotstar

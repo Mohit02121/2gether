@@ -1,8 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Check, ChevronDown, Copy, Hash, LogOut, Plus, RefreshCw, Share2, X } from 'lucide-react';
-import { TurnConfig } from '../hooks/useTelepartyP2P';
+import { TurnConfig } from '../hooks/useCowatchP2P';
 import { formatRoomCode, isValidRoomCode, sanitizeRoomCode } from '../lib/roomCode';
-import { LocalTabRoom, PeerRole, PendingInviteSlot } from '../types/teleparty';
+import { LocalTabRoom, PeerRole, PendingInviteSlot } from '../types/cowatch';
 
 interface ConnectModalProps {
   isOpen: boolean;

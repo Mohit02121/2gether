@@ -1,5 +1,5 @@
 const MAX_ROOM_CODE_DIGITS = 8;
-const PEER_ID_PREFIX = 'tpplus26-room-';
+const PEER_ID_PREFIX = 'cowatch26-room-';
 
 /** Keep only numeric digits 0-9, clamped to at most 8 digits. */
 export function sanitizeRoomCode(raw: string): string {

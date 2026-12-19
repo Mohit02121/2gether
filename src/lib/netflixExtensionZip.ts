@@ -2,7 +2,7 @@ import manifestJson from '../../netflix-extension/manifest.json?raw';
 import backgroundJs from '../../netflix-extension/background.js?raw';
 import popupHtml from '../../netflix-extension/popup.html?raw';
 import popupJs from '../../netflix-extension/popup.js?raw';
-import contentTelepartyJs from '../../netflix-extension/content-teleparty.js?raw';
+import contentCowatchJs from '../../netflix-extension/content-cowatch.js?raw';
 import contentNetflixIsolatedJs from '../../netflix-extension/content-netflix-isolated.js?raw';
 import contentNetflixMainJs from '../../netflix-extension/content-netflix-main.js?raw';
 import readmeTxt from '../../netflix-extension/README.txt?raw';
@@ -109,7 +109,7 @@ export async function downloadCowatchExtensionZip(): Promise<void> {
     { name: `${folder}/background.js`, content: backgroundJs },
     { name: `${folder}/popup.html`, content: popupHtml },
     { name: `${folder}/popup.js`, content: popupJs },
-    { name: `${folder}/content-teleparty.js`, content: contentTelepartyJs },
+    { name: `${folder}/content-cowatch.js`, content: contentCowatchJs },
     { name: `${folder}/content-netflix-isolated.js`, content: contentNetflixIsolatedJs },
     { name: `${folder}/content-netflix-main.js`, content: contentNetflixMainJs },
     { name: `${folder}/README.txt`, content: readmeTxt },
